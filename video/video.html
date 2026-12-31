@@ -1,0 +1,167 @@
+<!doctype html><meta charset="utf-8">
+<style>
+*{margin:0;box-sizing:border-box}
+body{width:1920px;height:1080px;overflow:hidden;position:relative;background:#e4eaec}
+.layer{position:absolute;inset:0;overflow:hidden}
+#dry{background:#e4eaec;--fg:#13181b;--dim:#5d6b72;--hot:#bf0d2b;--drop:#bf0d2b;--line:#aab7bd}
+#wet{background:#bf0d2b;--fg:#fff;--dim:#ffc2c9;--hot:#ffe27a;--drop:#bf0d2b;--line:#e8707f}
+.layer>*{position:absolute}
+.h{left:120px;top:84px;font:800 148px/.94 "Avenir Next Condensed";font-stretch:condensed;letter-spacing:-.015em;color:var(--fg);white-space:pre}
+.h div{overflow:hidden;padding:10px 20px 14px 0;margin-bottom:-24px}.h i{display:block;font-style:normal}
+.m{left:120px;font:500 36px/1.5 Menlo,monospace;color:var(--fg);white-space:pre}
+.s{left:120px;font:600 48px/1.25 "Avenir Next Condensed";color:var(--dim);white-space:pre}
+b{font-weight:700;color:var(--hot)} u{text-decoration:none;color:var(--dim)}
+svg{left:0;top:0}
+</style><body><div class="layer" id="dry"></div><div class="layer" id="wet"></div>
+<script>
+// Everything measured here was recorded: memory.json, output.txt and numbers.txt. See record.mjs and shop.js.
+const DATA = /*DATA*/null/**/;
+const DUR = 69;
+const cl=(v,a=0,b=1)=>Math.max(a,Math.min(b,v)), out=x=>1-Math.pow(1-cl(x),4), inn=x=>Math.pow(cl(x),3), io=x=>{x=cl(x);return x*x*(3-2*x)};
+const seg=(t,a,d)=>cl((t-a)/d), mix=(a,b,p)=>a+(b-a)*p;
+const vis=(t,a,b,fi=.4,fo=.3)=>Math.min(out(seg(t,a,fi)),1-seg(t,b-fo,fo));
+const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;'), num=n=>Math.round(n).toLocaleString('en-US');
+const rnd=i=>{const x=Math.sin(i*127.1+11.7)*43758.5453;return x-Math.floor(x)};
+
+// Scenes
+const A=0,B=9,C=15.6,D=22,E=33.6,F=43.6,G=49.2,H=56.8-.2,I=64, END=DUR+9;
+
+function head(t,a,b,lines,style=''){
+  if(t<a||t>b) return '';
+  return `<div class="h" style="${style}">`+lines.map((l,i)=>`<div><i style="transform:translateY(${(1-out(seg(t,a+i*.1,.65)))*110-inn(seg(t,b-.3,.3))*115}%)">${l}</i></div>`).join('')+'</div>';
+}
+function put(t,a,b,x,y,html,cls='m',extra='',k=1){
+  const o=vis(t,a,b)*k; return o<=0?'':`<div class="${cls}" style="left:${x}px;top:${y}px;opacity:${o};transform:translateY(${(1-out(seg(t,a,.5)))*16}px);${extra}">${html}</div>`;
+}
+const typed=(s,t,a,cps=30)=>esc(s.slice(0,Math.max(0,Math.floor((t-a)*cps))));
+
+// ---- the liquid. y of its surface at x, at time t ----
+const P=DATA.memory, T0=1, SPAN=P.at(-1)[0]/1000, REST=SPAN+.4;
+function heapAt(ms){ let i=1; while(i<P.length-1&&P[i][0]<ms)i++; const [a,,ha]=P[i-1],[b,,hb]=P[i]; return mix(ha,hb,cl((ms-a)/(b-a)))/1e6 }
+function asked(ms){ let i=1; while(i<P.length-1&&P[i][0]<ms)i++; const [a,na]=P[i-1],[b,nb]=P[i]; return mix(na,nb,cl((ms-a)/(b-a))) }
+const mbY=mb=>1080-mb/17.3*480; // the two lists scene, to scale
+const LEVELS=[[B,640],[B+4.5,560],[C+.2,520],[C+2.4,60],[D-.1,40],[D+.9,1010],[D+8.2,1010],[D+8.9,960],[D+9.9,1130],[E+.6,1130],[F,1130],[F+.9,600],[F+2.9,600],[F+4.6,1130],[G+.2,1130],[G+1.1,mbY(17.3)],[G+3.1,mbY(17.3)],[G+3.5,mbY(16.3)],[G+5.1,mbY(16.3)],[G+6,mbY(5.8)],[H-.3,mbY(5.8)],[H+.4,1130],[I,1130],[I+.7,1130],[I+2.1,438],[END,438]];
+function flat(t){ let i=1; if(t<=LEVELS[0][0]) return LEVELS[0][1]; while(i<LEVELS.length-1&&LEVELS[i][0]<t)i++; const [a,x]=LEVELS[i-1],[b,y]=LEVELS[i]; return mix(x,y,io((t-a)/(b-a))) }
+const yOf=mb=>1080-mb*8.4;
+function surface(t){
+  const pts=[], m=io(seg(t,B-.5,.9)), play=1920*cl((t-T0)/SPAN), f=flat(t), move=Math.abs(flat(t+.05)-flat(t-.05))/6;
+  for(let x=0;x<=1920;x+=6){
+    const c=x<play?yOf(heapAt(x/1920*SPAN*1000)):1100;
+    const wave=Math.sin(x/210+t*2.1)*(5+move)+Math.sin(x/97-t*2.9)*(3+move*.6);
+    pts.push(`${x}px ${mix(c,f+wave,m).toFixed(1)}px`);
+  }
+  return `polygon(0px 1100px,${pts.join(',')},1920px 1100px)`;
+}
+
+// ---- pieces ----
+const CODE=DATA.server.trimEnd().split('\n');
+function code(t,a,b,y,mark){
+  return CODE.map((l,i)=>{ const lit=mark&&mark(i,t), dull=mark&&!lit&&t>a+1; 
+    return put(t,a+.05*i,b,120,y+i*56,`<u>${String(i+1).padStart(2)}</u>  ${lit?`<b>${esc(l)}</b>`:esc(l)}`,'m','font-size:37px',dull?.42:1)}).join('');
+}
+const OUT=DATA.output.split('\n');
+const pick=s=>OUT.find(l=>l.includes(s));
+
+// Graph: holders and what hangs from them.
+const ROOT=[1380,150], HOLD=[{n:'config',x:1060,k:2,c:1},{n:'routes',x:1250,k:3,c:2},{n:'visits',x:1590,k:60,c:10}];
+function graph(t){
+  const o=vis(t,D+.7,E-.2); if(o<=0) return ''; let g='';
+  const tests=[[D+3.1,D+4.6],[D+4.7,D+6.2],[D+6.3,99]];
+  HOLD.forEach((h,j)=>{
+    const p=out(seg(t,D+.9+j*.25,.6)), hy=350, [a,b]=tests[j], test=t>=a&&t<b, cut=j===2&&t>=D+8.1, fall=cut?t-D-8.1:0;
+    const col=test?'var(--hot)':'var(--fg)';
+    g+=`<line x1="${ROOT[0]}" y1="${ROOT[1]+30}" x2="${mix(ROOT[0],h.x,p)}" y2="${mix(ROOT[1]+30,hy-26,p)}" stroke="${test?'var(--hot)':'var(--line)'}" stroke-width="4" ${test?'stroke-dasharray="4 14"':''} opacity="${p*(cut?1-seg(fall,0,.3):1)}"/>`;
+    for(let i=0;i<h.k;i++){
+      const row=Math.floor(i/h.c), dx=h.x+((i%h.c)-(h.c-1)/2)*(j===2?46:52)*1, dy=500+row*62;
+      const q=out(seg(t,D+1.5+j*.2+i*.012,.5)); if(q<=0) continue;
+      const wait=rnd(i)*.45, ff=Math.max(0,fall-wait), y=dy+ff*ff*1500;
+      if(!cut) g+=`<path d="M${h.x} ${hy+26}Q${h.x} ${hy+100} ${dx} ${dy-22}" fill="none" stroke="${test?'var(--hot)':'var(--line)'}" stroke-width="2" opacity="${q*(j===2?.45:.9)}"/>`;
+      if(y<1100) g+=`<path transform="translate(${dx} ${y}) scale(${q})" d="M0 -20C7 -8 13 -2 13 6A13 13 0 0 1 -13 6C-13 -2 -7 -8 0 -20Z" fill="${test&&!cut?'none':'var(--drop)'}" stroke="var(--drop)" stroke-width="3.5"/>`;
+    }
+    const hyf=hy+(cut?fall*fall*1500:0);
+    if(hyf<1100) g+=`<g opacity="${p}"><rect x="${h.x-78}" y="${hyf-28}" width="156" height="56" rx="10" fill="${test?'none':'var(--fg)'}" stroke="${col}" stroke-width="4"/><text x="${h.x}" y="${hyf+11}" font-size="32" text-anchor="middle" fill="${test?'var(--hot)':'var(--bg)'}">${h.n}</text></g>`;
+  });
+  g+=`<g opacity="${out(seg(t,D+.7,.5))}"><circle cx="${ROOT[0]}" cy="${ROOT[1]}" r="32" fill="var(--fg)"/><text x="${ROOT[0]+52}" y="${ROOT[1]+11}" font-size="32" fill="var(--fg)">your app</text></g>`;
+  return `<g opacity="${o}" font-family="Menlo">${g}</g>`;
+}
+
+const RACE=[H+1.1,4.2]; // starts, and lasts for the 19 seconds Chrome's engine needs
+function race(t){
+  const o=vis(t,H+.5,I); if(o<=0) return ''; const R=DATA.race, p=seg(t,RACE[0],RACE[1]), now=p*R.chrome.s, X=120, W=1500; let g='';
+  [['seep',R.seep,'var(--hot)',520],["Chrome's Memory panel engine",R.chrome,'var(--fg)',730]].forEach(([n,r,c,y])=>{
+    const s=Math.min(now,r.s), w=W*s/R.chrome.s, done=now>=r.s-1e-6;
+    g+=`<text x="${X}" y="${y}" font-size="54" font-weight="700" font-family="Avenir Next Condensed" fill="var(--fg)">${n}</text><rect x="${X}" y="${y+26}" width="${W}" height="64" fill="var(--line)" opacity=".45"/><rect x="${X}" y="${y+26}" width="${w}" height="64" fill="${c}"/>`;
+    g+=`<text x="${X+w+22}" y="${y+76}" font-size="52" font-weight="800" font-family="Avenir Next Condensed" fill="${c}">${s.toFixed(done?(r.s>9?0:1):1)} s</text>`;
+    if(done) g+=`<text x="${X+W}" y="${y}" text-anchor="end" opacity="${out(seg(t,RACE[0]+RACE[1]*r.s/R.chrome.s,.4))}" font-size="44" font-weight="600" font-family="Avenir Next Condensed" fill="var(--dim)">${r.gb} GB of memory</text>`;
+  });
+  return `<g opacity="${o}">${g}</g>`;
+}
+
+function content(t){
+  let h='',g='';
+  // A: the memory of a real server
+  h+=head(t,.15,B-.1,['Your server’s memory','keeps growing.']);
+  if(t<B){ const ms=cl((t-T0)/SPAN)*SPAN*1000;
+    h+=put(t,.7,B-.1,120,400,`${num(asked(ms))} requests answered\n${heapAt(ms).toFixed(0)} MB in use`,'s','font-size:60px;color:var(--fg);font-variant-numeric:tabular-nums');
+    h+=put(t,1.3,B-.1,120,562,'A real Node.js server, recorded live.','s'); }
+  // B: the code
+  h+=head(t,B+.1,C,['Here is all its code.','Can you see the leak?']);
+  h+=code(t,B+.7,C,440);
+  // C: the snapshot
+  if(t>C&&t<D+.2){ const o=vis(t,C+.9,D,.8), n=Math.floor(seg(t,C+.9,3.4)*DATA.numbers.length), per=88;
+    let s=''; for(let r=0;r<15;r++) s+=DATA.numbers.slice(r*per,(r+1)*per).slice(0,Math.max(0,n-r*per))+'\n';
+    h+=`<div class="m" style="left:120px;top:428px;font-size:31.5px;line-height:1.36;color:var(--dim);opacity:${o}">${s}</div>`; }
+  h+=head(t,C+.1,D-.05,['Node can save every object.',`<span style="font-variant-numeric:tabular-nums">${num(io(seg(t,C+.9,2.8))*DATA.objects)}</span> of them.`]);
+  // D: the idea
+  h+=head(t,D+.3,E-.1,['Which one is','the problem?'],'font-size:132px');
+  h+=put(t,D+1.6,E-.1,120,400,'seep takes each object and asks:\nif this were gone,\nwhat else would be freed?','s','color:var(--fg);font-size:54px');
+  [['config',D+3.1,'2 objects'],['routes',D+4.7,'3 objects'],['visits',D+6.3,`${DATA.held} visits, ${DATA.heldMB}`]].forEach(([n,a,r],i)=>{ h+=put(t,a,E-.1,120,664+i*72,`without <b>${n}</b>  ${r}`,'m','font-size:36px') });
+  h+=put(t,D+2,D+8.1,1480,872,'simplified picture','s','font-size:32px');
+  g+=graph(t);
+  // E: the real answer
+  const cmd='seep before.heapsnapshot after.heapsnapshot', e=E+.2;
+  h+=put(t,e,F-.1,120,84,`<u>$</u> ${typed(cmd,t,e+.3,34)}`,'m','font-size:42px');
+  const r=e+1.9, focus=seg(t,r+3,.5), dull=1-focus*.62;
+  const L=(a,y,s,k=1)=>put(t,a,F-.1,120,y,s,'m','font-size:34px',k);
+  [['WHAT GREW',210],[pick('x Date'),290],[pick('x Visit'),342],[pick('+299,9'),394]].forEach(([s,y],i)=>{ h+=L(r+i*.12,y,i?esc(s):`<b style="color:var(--fg)">${s}</b>`,dull) });
+  h+=L(r+.7,510,'<b style="color:var(--fg)">WHAT HOLDS THE MEMORY</b>',dull);
+  h+=L(r+.85,590,esc(pick('Node.js itself')),dull);
+  h+=L(r+.97,642,focus>0?esc(pick('-> function')).replace('server.js:6','<b>server.js:6</b>'):esc(pick('-> function')));
+  h+=L(r+1.09,694,focus>0?esc(pick('-> variable')).replace('visits','<b>visits</b>'):esc(pick('-> variable')));
+  h+=L(r+1.21,746,esc(pick('holds 301')),dull);
+  h+=put(t,r+3.1,F-.1,1300,622,'← where to look','s','color:var(--hot);font-size:50px');
+  h+=put(t,r+3.5,F-.1,1300,680,'← what is leaking','s','color:var(--hot);font-size:50px');
+  h+=put(t,r+4.3,F-.1,120,880,`Answered in ${DATA.took} seconds.`,'s','color:var(--fg);font-size:84px;font-weight:800');
+  // F: back to the code
+  h+=head(t,F+.1,G,['Every request adds one.','Nothing ever removes it.']);
+  h+=code(t,F+.4,G,440,(i,t)=>t>F+1.2&&(i===3||(i===6&&t>F+1.9)));
+  // G: held twice
+  h+=head(t,G+.1,H,['Some leaks have','two owners.']);
+  const g1=t>G+3.1, g2=t>G+5.1;
+  h+=put(t,G+.9,H,120,440,`orders.push(order)\nauditLog.push(order)`,'m','font-size:44px');
+  h+=put(t,G+1.5,H,120,640,`<span style="font-variant-numeric:tabular-nums">${g2?'5.8':g1?'16.3':'17.3'} MB</span>`,'s','font:800 190px/1 Avenir Next Condensed;color:var(--fg)');
+  h+=put(t,G+1.5,G+3.1,120,850,'100,000 orders in two lists','s','font-size:56px');
+  if(g1&&!g2) h+=put(t,G+3.1,G+5.1,120,850,'Clear one list. Almost nothing is freed.','s','font-size:56px');
+  if(g2) h+=put(t,G+5.1,H,120,846,'Clear both, and the orders are gone.','s','font-size:56px');
+  h+=put(t,G+2,H,1010,440,DATA.two,'m','font-size:32px');
+  h+=put(t,G+1.8,H,1010,384,'seep names both:','s');
+  // H: a big project
+  h+=head(t,H+.1,I,['A real project: 4,050 files,','a 698 MB snapshot.']);
+  g+=race(t);
+  h+=put(t,H+.9,I,120,900,'6.2 million objects. Same Mac with 8 GB of memory, played faster than real time.','s','font-size:40px');
+  // I: end
+  if(t>I){ const a=I+.1;
+    h+=`<div style="left:104px;top:150px;overflow:hidden;height:520px;width:1500px"><div style="font:800 560px/.86 'Avenir Next Condensed';letter-spacing:-.03em;color:var(--fg);transform:translateY(${(1-out(seg(t,a,.8)))*105}%)">seep</div></div>`;
+    h+=put(t,a+.9,END,120,716,'Find out what is filling your Node.js memory.','s','font-size:72px;font-weight:800;color:var(--fg)');
+    h+=put(t,a+1.4,END,120,836,`<u>$</u> seep app.heapsnapshot`,'m','font-size:42px');
+    h+=put(t,a+1.8,END,120,930,'0.5 MB program. No network access. Written in Blood.','s');
+    h+=put(t,a+1.8,END,1240,930,'github.com/Itz-snj/seep','s','color:var(--fg)');
+  }
+  return h+`<svg width="1920" height="1080">${g}</svg>`;
+}
+const dry=document.getElementById('dry'), wet=document.getElementById('wet');
+dry.style.setProperty('--bg','#e4eaec'); wet.style.setProperty('--bg','#bf0d2b');
+function render(t){ const c=content(t); dry.innerHTML=c; wet.innerHTML=c; wet.style.clipPath=surface(t) }
+window.render=render; window.DUR=DUR;
+if(!location.hash){const s=performance.now();(function f(){render(((performance.now()-s)/1000)%DUR);requestAnimationFrame(f)})()} else render(0);
+</script>

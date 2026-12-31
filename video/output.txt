@@ -1,0 +1,29 @@
+60.5 MB in 963,918 objects
+
+WHAT GREW
+
+    +28.8 MB      +300,000 x Date
+    +12.0 MB      +300,000 x Visit
+     +9.6 MB      +299,940 x (string)
+    +19.0 kB            +9 x (system)
+      +136 B            +3 x Object
+       +64 B            +1 x WriteWrap
+       +39 B            +1 x system / JSArrayBufferData
+
+WHAT HOLDS THE MEMORY
+
+   88%  53.7 MB  Node.js itself
+                 -> function (anonymous) at server.js:6
+                 -> variable visits
+                 holds 301,000 x Visit, 50.6 MB  (class at server.js:2)
+
+WHAT IT IS MADE OF
+
+    28.9 MB      301,000 x Date
+    12.3 MB      315,102 x (string)
+    12.0 MB      301,000 x Visit
+     3.8 MB        1,451 x (array)
+     1.6 MB       23,046 x (compiled code)
+     512 kB        5,324 x (object shape)
+     423 kB        7,149 x (function)
+     396 kB        4,620 x (system)
