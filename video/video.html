@@ -88,7 +88,7 @@ function graph(t){
 const RACE=[H+1.1,4.2]; // starts, and lasts for the 19 seconds Chrome's engine needs
 function race(t){
   const o=vis(t,H+.5,I); if(o<=0) return ''; const R=DATA.race, p=seg(t,RACE[0],RACE[1]), now=p*R.chrome.s, X=120, W=1500; let g='';
-  [['seep',R.seep,'var(--hot)',520],["Chrome's Memory panel engine",R.chrome,'var(--fg)',730]].forEach(([n,r,c,y])=>{
+  [['bloodSeep',R.seep,'var(--hot)',520],["Chrome's Memory panel engine",R.chrome,'var(--fg)',730]].forEach(([n,r,c,y])=>{
     const s=Math.min(now,r.s), w=W*s/R.chrome.s, done=now>=r.s-1e-6;
     g+=`<text x="${X}" y="${y}" font-size="54" font-weight="700" font-family="Avenir Next Condensed" fill="var(--fg)">${n}</text><rect x="${X}" y="${y+26}" width="${W}" height="64" fill="var(--line)" opacity=".45"/><rect x="${X}" y="${y+26}" width="${w}" height="64" fill="${c}"/>`;
     g+=`<text x="${X+w+22}" y="${y+76}" font-size="52" font-weight="800" font-family="Avenir Next Condensed" fill="${c}">${s.toFixed(done?(r.s>9?0:1):1)} s</text>`;
@@ -114,12 +114,12 @@ function content(t){
   h+=head(t,C+.1,D-.05,['Node can save every object.',`<span style="font-variant-numeric:tabular-nums">${num(io(seg(t,C+.9,2.8))*DATA.objects)}</span> of them.`]);
   // D: the idea
   h+=head(t,D+.3,E-.1,['Which one is','the problem?'],'font-size:132px');
-  h+=put(t,D+1.6,E-.1,120,400,'seep takes each object and asks:\nif this were gone,\nwhat else would be freed?','s','color:var(--fg);font-size:54px');
+  h+=put(t,D+1.6,E-.1,120,400,'bloodSeep takes each object and asks:\nif this were gone,\nwhat else would be freed?','s','color:var(--fg);font-size:54px');
   [['config',D+3.1,'2 objects'],['routes',D+4.7,'3 objects'],['visits',D+6.3,`${DATA.held} visits, ${DATA.heldMB}`]].forEach(([n,a,r],i)=>{ h+=put(t,a,E-.1,120,664+i*72,`without <b>${n}</b>  ${r}`,'m','font-size:36px') });
   h+=put(t,D+2,D+8.1,1480,872,'simplified picture','s','font-size:32px');
   g+=graph(t);
   // E: the real answer
-  const cmd='seep before.heapsnapshot after.heapsnapshot', e=E+.2;
+  const cmd='bloodseep before.heapsnapshot after.heapsnapshot', e=E+.2;
   h+=put(t,e,F-.1,120,84,`<u>$</u> ${typed(cmd,t,e+.3,34)}`,'m','font-size:42px');
   const r=e+1.9, focus=seg(t,r+3,.5), dull=1-focus*.62;
   const L=(a,y,s,k=1)=>put(t,a,F-.1,120,y,s,'m','font-size:34px',k);
@@ -144,18 +144,18 @@ function content(t){
   if(g1&&!g2) h+=put(t,G+3.1,G+5.1,120,850,'Clear one list. Almost nothing is freed.','s','font-size:56px');
   if(g2) h+=put(t,G+5.1,H,120,846,'Clear both, and the orders are gone.','s','font-size:56px');
   h+=put(t,G+2,H,1010,440,DATA.two,'m','font-size:32px');
-  h+=put(t,G+1.8,H,1010,384,'seep names both:','s');
+  h+=put(t,G+1.8,H,1010,384,'bloodSeep names both:','s');
   // H: a big project
   h+=head(t,H+.1,I,['A real project: 4,050 files,','a 698 MB snapshot.']);
   g+=race(t);
   h+=put(t,H+.9,I,120,900,'6.2 million objects. Same Mac with 8 GB of memory, played faster than real time.','s','font-size:40px');
   // I: end
   if(t>I){ const a=I+.1;
-    h+=`<div style="left:104px;top:150px;overflow:hidden;height:520px;width:1500px"><div style="font:800 560px/.86 'Avenir Next Condensed';letter-spacing:-.03em;color:var(--fg);transform:translateY(${(1-out(seg(t,a,.8)))*105}%)">seep</div></div>`;
+    h+=`<div style="left:104px;top:150px;overflow:hidden;height:520px;width:1800px"><div style="font:800 370px/1.3 'Avenir Next Condensed';letter-spacing:-.03em;color:var(--fg);transform:translateY(${(1-out(seg(t,a,.8)))*105}%)">bloodSeep</div></div>`;
     h+=put(t,a+.9,END,120,716,'Find out what is filling your Node.js memory.','s','font-size:72px;font-weight:800;color:var(--fg)');
-    h+=put(t,a+1.4,END,120,836,`<u>$</u> seep app.heapsnapshot`,'m','font-size:42px');
+    h+=put(t,a+1.4,END,120,836,`<u>$</u> bloodseep app.heapsnapshot`,'m','font-size:42px');
     h+=put(t,a+1.8,END,120,930,'0.5 MB program. No network access. Written in Blood.','s');
-    h+=put(t,a+1.8,END,1240,930,'github.com/Itz-snj/seep','s','color:var(--fg)');
+    h+=put(t,a+1.8,END,1240,930,'github.com/Itz-snj/bloodSeep','s','color:var(--fg)');
   }
   return h+`<svg width="1920" height="1080">${g}</svg>`;
 }

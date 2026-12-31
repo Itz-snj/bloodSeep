@@ -1,11 +1,11 @@
-# seep
+# bloodSeep
 
 **Find out what is filling your Node.js memory.**
 
-Your app's memory keeps growing. You take a heap snapshot, and now you have a huge file full of objects. `seep` reads it and tells you what is piling up, what holds on to it, and which line of your code to look at.
+Your app's memory keeps growing. You take a heap snapshot, and now you have a huge file full of objects. bloodSeep reads it and tells you what is piling up, what holds on to it, and which line of your code to look at.
 
 ```
-$ seep before.heapsnapshot after.heapsnapshot
+$ bloodseep before.heapsnapshot after.heapsnapshot
 
 WHAT GREW
 
@@ -23,7 +23,7 @@ WHAT HOLDS THE MEMORY
 
 That is a [real server](video/server.js) that remembers every request. The leak is the variable `visits`, used by the function on line 6. (The output is shortened here.)
 
-When the same objects are held in two places, clearing one frees almost nothing, so `seep` names both:
+When the same objects are held in two places, clearing one frees almost nothing, so bloodSeep names both:
 
 ```
    66%  11.4 MB  globalThis
@@ -47,8 +47,8 @@ kill -USR2 <process id>
 Take one snapshot early and one after the memory has grown:
 
 ```sh
-seep before.heapsnapshot after.heapsnapshot   # what grew, and what holds it
-seep app.heapsnapshot                         # what holds the most memory
+bloodseep before.heapsnapshot after.heapsnapshot   # what grew, and what holds it
+bloodseep app.heapsnapshot                         # what holds the most memory
 ```
 
 Your app pauses while Node writes a snapshot, and needs extra memory to do it. Be careful in production.
@@ -57,40 +57,40 @@ A big holder is not always a leak. It can be a cache doing its job. If it also g
 
 ## Big snapshots
 
-`seep` streams the file and keeps only compact lists of numbers, so it can handle snapshots larger than the text Node can hold at once (about 512 MB).
+bloodSeep streams the file and keeps only compact lists of numbers, so it can handle snapshots larger than the text Node can hold at once (about 512 MB).
 
 | Snapshot | | Time | Memory |
 |---|---|---|---|
-| 698 MB, 6.2 million objects: the syntax trees of a real project with 4,050 TypeScript files | seep | 3.4 s | 0.7 GB |
+| 698 MB, 6.2 million objects: the syntax trees of a real project with 4,050 TypeScript files | bloodSeep | 3.4 s | 0.7 GB |
 | | Chrome's engine | 19 to 23 s | 1.2 to 1.8 GB |
-| 1.16 GB, 22.4 million objects, written by [`examples/big.py`](examples/big.py) | seep | 5 s | 1.5 GB |
+| 1.16 GB, 22.4 million objects, written by [`examples/big.py`](examples/big.py) | bloodSeep | 5 s | 1.5 GB |
 | | Chrome's engine | 23 s | 2.3 GB |
 
-Measured on an Apple Silicon Mac with 8 GB of memory. "Chrome's engine" is the code behind the Memory panel of Chrome 159, up to the point where it can show its summary, run by [`examples/chrome.mjs`](examples/chrome.mjs). On the second file both found the same number of leaked objects, retaining the same amount of memory. Chrome lets you click through every object. `seep` gives you a short answer in the terminal.
+Measured on an Apple Silicon Mac with 8 GB of memory. "Chrome's engine" is the code behind the Memory panel of Chrome 159, up to the point where it can show its summary, run by [`examples/chrome.mjs`](examples/chrome.mjs). On the second file both found the same number of leaked objects, retaining the same amount of memory. Chrome lets you click through every object. bloodSeep gives you a short answer in the terminal.
 
 The program is 0.5 MB and needs nothing else installed.
 
 ## Your data stays here
 
-A heap snapshot contains whatever your app had in memory, passwords and keys included. `seep` only reads the file. Its [`package.blood`](package.blood) does not ask for network access, so the compiler refuses any code that would use it.
+A heap snapshot contains whatever your app had in memory, passwords and keys included. bloodSeep only reads the file. Its [`package.blood`](package.blood) does not ask for network access, so the compiler refuses any code that would use it.
 
 ## Get it
 
 There are no ready-made downloads yet. With [Blood](https://blood-lang.org) 0.0.28:
 
 ```sh
-git clone https://github.com/Itz-snj/seep && cd seep
-blood build --release -o seep
+git clone https://github.com/Itz-snj/bloodSeep && cd bloodSeep
+blood build --release -o bloodseep
 ```
 
 ## How it works
 
-Object A *retains* object B if B would be freed when A is. `seep` works that out for every object, using [dominators](dominate.blood). The algorithm (semi-NCA) does not go over the whole graph again and again, so long lists and cycles do not slow it down. Then it walks down from the root and stops where the memory spreads out: an array of a million sessions, or the head of a long list.
+Object A *retains* object B if B would be freed when A is. bloodSeep works that out for every object, using [dominators](dominate.blood). The algorithm (semi-NCA) does not go over the whole graph again and again, so long lists and cycles do not slow it down. Then it walks down from the root and stops where the memory spreads out: an array of a million sessions, or the head of a long list.
 
 ## How it was tested
 
 - **Against the definition.** `blood test` builds 3,000 random graphs, removes each object in turn, and compares what really becomes unreachable.
-- **Against real leaks.** [`check.js`](check.js) makes [leaks](examples/leaks.js) of ten kinds with Node, such as a cache, a listener, a linked list, a web server and a WeakMap. Each time `seep` must name the right holder and the right size. It also reads snapshots from Bun, worker threads and allocation tracking.
+- **Against real leaks.** [`check.js`](check.js) makes [leaks](examples/leaks.js) of ten kinds with Node, such as a cache, a listener, a linked list, a web server and a WeakMap. Each time bloodSeep must name the right holder and the right size. It also reads snapshots from Bun, worker threads and allocation tracking.
 - **Against real projects.** Snapshots of the TypeScript compiler working on two large code bases, up to 698 MB.
 - **Against damaged files.** 300 broken snapshots must end in a normal report or a clear message, never a crash.
 

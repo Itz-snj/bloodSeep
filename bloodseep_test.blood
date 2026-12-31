@@ -1,4 +1,4 @@
-namespace seep
+namespace bloodseep
 
 /// Builds a graph from lists of targets.
 priv fn graph(out: Vec<Vec<u32>>) -> Graph {

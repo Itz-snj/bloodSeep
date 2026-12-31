@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 const here = import.meta.dirname, FPS = 30, WORKERS = 4, DUR = 69
 const CHROME = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-const work = fs.mkdtempSync(path.join(os.tmpdir(), 'seep-video-'))
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'bloodseep-video-'))
 
 const read = f => fs.readFileSync(path.join(here, f), 'utf8'), output = read('output.txt')
 const data = {
@@ -15,7 +15,7 @@ const data = {
   objects: Number(output.match(/in ([\d,]+) objects/)[1].replaceAll(',', '')), held: output.match(/holds ([\d,]+) x Visit/)[1], heldMB: output.match(/([\d.]+ MB) +Node\.js itself/)[1],
   took: 0.3,
   two: 'holds 100,000 x Order\n   in <b>.orders</b>\n   in <b>.auditLog</b>',
-  // Chrome's better run of two (19 and 23 seconds), and seep's middle one of three (3.3, 3.4 and 3.6).
+  // Chrome's better run of two (19 and 23 seconds), and bloodSeep's middle one of three (3.3, 3.4 and 3.6).
   race: { seep: { s: 3.4, gb: 0.7 }, chrome: { s: 19, gb: 1.8 } },
 }
 const page = path.join(work, 'page.html')
@@ -49,7 +49,7 @@ if (stills.length) {
   const frames = Array.from({ length: DUR * FPS }, (_, i) => [i / FPS, path.join(work, `${String(i).padStart(5, '0')}.png`)])
   const size = Math.ceil(frames.length / WORKERS)
   await Promise.all(Array.from({ length: WORKERS }, (_, w) => shoot(w, frames.slice(w * size, (w + 1) * size))))
-  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-framerate', String(FPS), '-i', path.join(work, '%05d.png'), '-c:v', 'libx264', '-crf', '15', '-preset', 'slow', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', path.join(process.env.OUT ?? here, 'seep.mp4')], { stdio: 'inherit' })
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-framerate', String(FPS), '-i', path.join(work, '%05d.png'), '-c:v', 'libx264', '-crf', '15', '-preset', 'slow', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', path.join(process.env.OUT ?? here, 'bloodSeep.mp4')], { stdio: 'inherit' })
   if (r.status) process.exit(r.status)
 }
 fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })

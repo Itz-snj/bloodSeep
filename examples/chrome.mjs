@@ -1,4 +1,4 @@
-// Loads a snapshot with the engine behind Chrome's Memory panel, to compare with seep (macOS, Node 22+).
+// Loads a snapshot with the engine behind Chrome's Memory panel, to compare with bloodSeep (macOS, Node 22+).
 //
 //   node examples/chrome.mjs FILE.heapsnapshot SECONDS
 //
@@ -7,7 +7,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-const file=path.resolve(process.argv[2]),limit=process.argv[3]??90,C='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',port=9555,prof=fs.mkdtempSync(path.join(os.tmpdir(),'seep-chrome-'))
+const file=path.resolve(process.argv[2]),limit=process.argv[3]??90,C='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',port=9555,prof=fs.mkdtempSync(path.join(os.tmpdir(),'bloodseep-chrome-'))
 const ch=spawn(C,['--headless=new',`--remote-debugging-port=${port}`,`--user-data-dir=${prof}`,'--no-first-run','about:blank'],{stdio:'ignore'})
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));let peak=0,timer,t0=Date.now()
 const rss=()=>{const l=execFileSync('ps',['-axo','rss=,command=']).toString().split('\n').filter(l=>l.includes(prof)&&l.includes('--type=renderer')).map(l=>parseInt(l));return Math.max(0,...l)/1024}

@@ -1,11 +1,11 @@
-// Makes real memory leaks with Node, and checks that seep names the right culprit for each one.
+// Makes real memory leaks with Node, and checks that bloodSeep names the right culprit for each one.
 // Then feeds it damaged files, which must end in a clear message and never in a crash.
 //
-//   blood build --release -o seep && node check.js
+//   blood build --release -o bloodseep && node check.js
 const { execFile, execFileSync } = require('child_process'), fs = require('fs'), os = require('os'), path = require('path');
 const { promisify } = require('util'), run = promisify(execFile);
-const seep = path.join(__dirname, 'seep'), leaks = path.join(__dirname, 'examples', 'leaks.js');
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'seep-check-'));
+const seep = path.join(__dirname, 'bloodseep'), leaks = path.join(__dirname, 'examples', 'leaks.js');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bloodseep-check-'));
 let failed = 0, passed = 0;
 const say = (ok, name, why) => { ok ? passed++ : failed++; if (!ok) console.log(`FAIL ${name}\n${why}`); };
 const look = async (...args) => {
@@ -44,7 +44,7 @@ const human = n => { const t = Math.round(n / 1e5); return n < 1e6 ? `${(n / 1e3
 (async () => {
   const want = {
     map: ['globalThis.shop.orderCache', 'x Order', 'orderCache'], closure: ['process._events.SIGWINCH -> function onResize() at examples/leaks.js:', 'x Order', 'seen'],
-    list: ['  globalThis.queue\n', 'a linked list', 'queue'], emitter: ['globalThis.bus._events.tick', 'x (function)', 'tick'],
+    list: ['  globalThis.orderQueue\n', 'a linked list', 'orderQueue'], emitter: ['globalThis.bus._events.tick', 'x (function)', 'tick'],
     server: ['  Node.js itself -> function (anonymous) at examples/leaks.js:', 'x Order', 'visits'],
     module: ['-> variable held', 'x Order', 'held'], weakmap: ['globalThis.liveKeys', 'x Key', 'liveKeys'],
     index: ['globalThis.store', 'in .list\n', 'store'], names: ['globalThis.app["my list"]', 'x Größe, ', 'my list'], text: ['globalThis.hugeText', 'one string: "', 'hugeText'],
@@ -114,7 +114,7 @@ const human = n => { const t = Math.round(n / 1e5); return n < 1e6 ? `${(n / 1e3
   const good = fs.readFileSync(await snap('map', 10)), bad = path.join(dir, 'bad');
   const clear = async (name, data) => { const f = `${bad}-${name}`; fs.writeFileSync(f, data); const x = await look(f); fs.unlinkSync(f); return x; };
   for (const [name, data] of Object.entries({ empty: '', text: 'hello', json: '{}', nothing: '{"snapshot":{}}', half: good.subarray(0, good.length / 2) })) {
-    const x = await clear(name, data); say(x.code === 2 && x.text.startsWith('seep: '), `refuses a bad file: ${name}`, JSON.stringify(x));
+    const x = await clear(name, data); say(x.code === 2 && x.text.startsWith('bloodseep: '), `refuses a bad file: ${name}`, JSON.stringify(x));
   }
   const gone = await look(path.join(dir, 'missing')); say(gone.code === 2 && gone.text.includes('cannot open'), 'missing file', gone.text);
   let seed = 7; const rnd = n => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;

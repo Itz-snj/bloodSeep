@@ -1,17 +1,17 @@
 /// The command line.
-namespace seep
+namespace bloodseep
 
-const USAGE: str = "seep: find out what is filling your Node.js or Chrome memory
+const USAGE: str = "bloodSeep: find out what is filling your Node.js or Chrome memory
 
-  seep app.heapsnapshot                    what holds the most memory
-  seep before.heapsnapshot after.heapsnapshot   what grew in between
+  bloodseep app.heapsnapshot                         what holds the most memory
+  bloodseep before.heapsnapshot after.heapsnapshot   what grew in between
 
 To make a snapshot, start your app with:
 
   node --heapsnapshot-signal=SIGUSR2 app.js
   kill -USR2 <its process id>
 
-seep only reads the file. It cannot change it, and it has no network access.
+bloodSeep only reads the file. It cannot change it, and it has no network access.
 "
 
 priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
@@ -196,7 +196,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         run(before, args[args.len() - 1].clone())?
         0
     } catch {
-        Stopped { why } => { std.sys.Stdio.eprintln("seep: $why"); 2 },
-        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("seep: ${std.sys.IoError { kind, path }}"); 2 },
+        Stopped { why } => { std.sys.Stdio.eprintln("bloodseep: $why"); 2 },
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("bloodseep: ${std.sys.IoError { kind, path }}"); 2 },
     }
 }

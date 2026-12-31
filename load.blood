@@ -2,9 +2,9 @@
 ///
 /// The file is JSON: a header, then three huge flat lists (`nodes`, `edges`, `strings`). The numbers
 /// go into compact arrays. Texts stay in the file, with a note of where every 128th one starts.
-namespace seep
+namespace bloodseep
 
-/// Why seep could not do its job, in words for the user.
+/// Why bloodSeep could not do its job, in words for the user.
 pub struct Stopped { why: str }
 
 priv const CHUNK: u64 = 1_048_576
@@ -174,7 +174,7 @@ priv fn Reader.text(mut r: Reader, fd: std.os.Fd, limit: u64) -> str needs { std
     std.text.from_utf8_lossy(clean.view_of())
 }
 
-/// Positions of the fields seep needs. V8 has added fields over the years, so the header is asked.
+/// Positions of the fields bloodSeep needs. V8 has added fields over the years, so the header is asked.
 pub struct Layout {
     nodes: u64, edges: u64,
     node_width: u64, kind: u64, name: u64, size: u64, count: u64, detached: u64,
@@ -194,7 +194,7 @@ priv fn index_of(c: std.json.Cursor, want: str) -> u64 fails { std.json.Bad, Sto
         if e.kind()? == .Str && e.as_str()? == want { return i }
         i += 1
     }
-    fail Stopped { why: "this snapshot has no '$want' field, so seep does not know how to read it" }
+    fail Stopped { why: "this snapshot has no '$want' field, so bloodSeep does not know how to read it" }
 }
 
 /// Like `index_of`, for fields that may be missing.

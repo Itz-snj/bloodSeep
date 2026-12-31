@@ -1,7 +1,7 @@
 Package {
-    name: "seep"
+    name: "bloodseep"
     version: "0.1.0"
-    entry: "seep.main"
+    entry: "bloodseep.main"
     toolchain: "0.0.28"
     // No `.Net`: a heap snapshot holds your app's secrets, and this program cannot send them anywhere.
     caps: [.Env, .Fs, .Stdio]

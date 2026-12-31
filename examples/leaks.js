@@ -11,7 +11,7 @@ const leaks = {
   // A listener that keeps a variable alive.
   closure() { const seen = []; process.on('SIGWINCH', function onResize() { return seen.length; }); for (let i = 0; i < N; i++) seen.push(new Order(i)); },
   // A queue nobody empties.
-  list() { let head = null; for (let i = 0; i < N; i++) { const o = new Order(i); o.next = head; head = o; } globalThis.queue = head; },
+  list() { let head = null; for (let i = 0; i < N; i++) { const o = new Order(i); o.next = head; head = o; } globalThis.orderQueue = head; },
   // Listeners that are added and never removed.
   emitter() {
     const bus = new EventEmitter(); bus.setMaxListeners(0); globalThis.bus = bus;

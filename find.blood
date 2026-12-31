@@ -1,5 +1,5 @@
 /// Finds the few objects that hold most of the memory, and what they hold.
-namespace seep
+namespace bloodseep
 
 /// Objects of one type. Everything that is not a plain object is grouped by V8's kind, as Chrome does.
 pub struct Class {

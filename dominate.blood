@@ -2,7 +2,7 @@
 ///
 /// Object A dominates B when every path from the root to B goes through A. Free A and B goes too,
 /// so the memory A retains is its own size plus everything it dominates.
-namespace seep
+namespace bloodseep
 
 pub const NONE: u32 = 0xffff_ffff
 
