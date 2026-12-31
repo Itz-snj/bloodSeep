@@ -45,6 +45,7 @@ const human = n => { const t = Math.round(n / 1e5); return n < 1e6 ? `${(n / 1e3
   const want = {
     map: ['globalThis.shop.orderCache', 'x Order', 'orderCache'], closure: ['process._events.SIGWINCH -> function onResize() at examples/leaks.js:', 'x Order', 'seen'],
     list: ['  globalThis.queue\n', 'a linked list', 'queue'], emitter: ['globalThis.bus._events.tick', 'x (function)', 'tick'],
+    server: ['  Node.js itself -> function (anonymous) at examples/leaks.js:', 'x Order', 'visits'],
     module: ['-> variable held', 'x Order', 'held'], weakmap: ['globalThis.liveKeys', 'x Key', 'liveKeys'],
     index: ['globalThis.store', 'in .list\n', 'store'], names: ['globalThis.app["my list"]', 'x Größe, ', 'my list'], text: ['globalThis.hugeText', 'one string: "', 'hugeText'],
   };

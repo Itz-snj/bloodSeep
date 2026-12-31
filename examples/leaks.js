@@ -18,6 +18,8 @@ const leaks = {
     for (let i = 0; i < N; i++) { const o = new Order(i);
       bus.on('tick', () => o.id); }
   },
+  // A web server that remembers every request.
+  server() { const visits = []; for (let i = 0; i < N; i++) visits.push(new Order(i)); require('http').createServer(() => visits.push(new Order(0))).listen(0, '127.0.0.1').unref(); },
   // A variable at the top of a file.
   module() { for (let i = 0; i < N; i++) held.push(new Order(i)); setInterval(() => held.length, 1e6).unref(); },
   // WeakMap values, alive because their keys are.
@@ -33,4 +35,4 @@ const leaks = {
   none() {},
 };
 leaks[how]();
-v8.writeHeapSnapshot(out);
+setTimeout(() => v8.writeHeapSnapshot(out), 50); // Gives the server time to start.

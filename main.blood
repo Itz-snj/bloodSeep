@@ -85,9 +85,15 @@ priv fn say_growth(old: std.Map<str, Class>, now: Vec<Class>) needs { std.sys.St
 const MARGIN: str = "                 "
 
 /// A path in words, with a new line for every function or variable on the way.
+/// What comes before your own code, inside Node.js, would only be noise.
 priv fn tell(way: Vec<Step>, places: std.Map<u32, str>) -> str needs { std.sys.Env } {
     let line = ""
+    let internal = false
     for x in way {
+        if places.get_cloned(x.function) is .Some(p) {
+            if p.starts_with("node:") { internal = true }
+            else if internal { line = "Node.js itself"; internal = false }
+        }
         line = if x.text.starts_with(" -> ") { "$line\n$MARGIN${x.text.trim()}" } else { "$line${x.text}" }
         if places.get_cloned(x.function) is .Some(p) { if !p.starts_with("node:") { line = "$line at ${near(p)}" } }
     }
