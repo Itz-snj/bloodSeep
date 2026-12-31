@@ -47,7 +47,7 @@ const human = n => { const t = Math.round(n / 1e5); return n < 1e6 ? `${(n / 1e3
     list: ['  globalThis.orderQueue\n', 'a linked list', 'orderQueue'], emitter: ['globalThis.bus._events.tick', 'x (function)', 'tick'],
     server: ['  Node.js itself -> function (anonymous) at examples/leaks.js:', 'x Order', 'visits'],
     module: ['-> variable held', 'x Order', 'held'], weakmap: ['globalThis.liveKeys', 'x Key', 'liveKeys'],
-    index: ['globalThis.store', 'in .list\n', 'store'], names: ['globalThis.app["my list"]', 'x Größe, ', 'my list'], text: ['globalThis.hugeText', 'one string: "', 'hugeText'],
+    index: ['globalThis.store', 'in .list\n', 'store'], names: ['globalThis.app["my list"]', 'x Größe, ', 'my list'], text: ['globalThis.hugeText', 'one long string', 'hugeText'],
   };
   const files = {};
   await Promise.all([...Object.keys(want), 'none'].map(async how => files[how] = await snap(how, 20000)));
@@ -117,6 +117,27 @@ const human = n => { const t = Math.round(n / 1e5); return n < 1e6 ? `${(n / 1e3
     const x = await clear(name, data); say(x.code === 2 && x.text.startsWith('bloodseep: '), `refuses a bad file: ${name}`, JSON.stringify(x));
   }
   const gone = await look(path.join(dir, 'missing')); say(gone.code === 2 && gone.text.includes('cannot open'), 'missing file', gone.text);
+
+  // Hostile files: names that try to drive the terminal, and headers and sizes that make no sense.
+  const HIDDEN = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\u{e0000}-\u{e007f}]/u;
+  const meta = JSON.parse(good).snapshot.meta;
+  const made = (nodes, strings) => {
+    const N = [], E = [];
+    nodes.forEach(([kind, name, size, links = []], i) => { N.push(meta.node_types[0].indexOf(kind), name, i + 1, size, links.length, 0); for (const [k, label, to] of links) E.push(meta.edge_types[0].indexOf(k), label, to * 6); });
+    return `{"snapshot":${JSON.stringify({ meta, node_count: nodes.length, edge_count: E.length / 3 })},"nodes":[${N}],"edges":[${E}],"locations":[],"strings":[${strings}]}`;
+  };
+  const many = (n, size) => made([['synthetic', 0, 0, Array.from({ length: n }, (_, i) => ['element', i, i + 1])], ...Array.from({ length: n }, () => ['object', 1, size])], ['""', '"A"']);
+  const named = json => made([['synthetic', 0, 0, [['shortcut', 1, 1]]], ['object', 1, 9, [['property', 2, 2]]], ['object', 3, 5e6]], ['""', '"global"', json, json]);
+  for (const [name, data, code, text] of [
+    ['a bracket too many', '{"snapshot":}', 2, 'not a V8 heap snapshot'], ['deep nesting', '{"snapshot":{"meta":' + '['.repeat(9e5) + ']'.repeat(9e5) + '}}', 2, 'not a V8 heap snapshot'],
+    ['impossible sizes', many(20000, 999999999999999), 2, 'far too large'], ['large sizes', many(300, 3e12), 0, 'x A'], ['no sizes', many(20, 0), 0, 'No single object'],
+    ['escape codes', named(JSON.stringify('x\u001b[2J\u009b2J\u009d0;y\u009c\n\nWHAT GREW\u007f')), 0, 'WHAT HOLDS'], ['raw control characters', named('"x\u009b2J\u007f"'), 0, 'WHAT HOLDS'],
+    ['text that runs backwards', named(JSON.stringify('safe\u202egnp.exe\u2066\u200b\u061c\ufeff')), 0, 'safe gnp.exe'], ['invisible letters', named(JSON.stringify('a\u{e0041}\u{e0042}b')), 0, 'a  b'],
+    ['a very long name', named('"' + 'a'.repeat(3e6) + '"'), 0, 'aaa...'], ['a very long Chinese name', named('"' + '\\u4e2d'.repeat(1e6) + '"'), 0, '中...'], ['a very long emoji name', named('"' + '\\ud83d\\ude00'.repeat(5e5) + '"'), 0, '😀...'],
+    ['only first halves of emoji', named('"' + '\\ud83d'.repeat(5e5) + '"'), 0, 'WHAT HOLDS'],
+  ]) { const x = await clear('hostile', data); say(x.code === code && x.text.includes(text) && x.text.length < 5000 && !HIDDEN.test(x.text), `survives ${name}`, JSON.stringify(x).slice(0, 900)); }
+  const secret = await clear('secret', made([['synthetic', 0, 0, [['shortcut', 1, 1]]], ['object', 1, 9, [['property', 2, 2]]], ['string', 3, 5e6]], ['""', '"global"', '"config"', '"hunter2 and more"']));
+  say(secret.text.includes('globalThis.config') && !secret.text.includes('hunter2'), 'does not print what a string says', secret.text);
   let seed = 7; const rnd = n => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
   const marks = ['"nodes":[', '"edges":[', '"locations":[', '"strings":['].map(m => good.indexOf(m)), jobs = [];
   for (let i = 0; i < 300; i++) {

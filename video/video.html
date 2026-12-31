@@ -16,7 +16,7 @@ svg{left:0;top:0}
 <script>
 // Everything measured here was recorded: memory.json, output.txt and numbers.txt. See record.mjs and shop.js.
 const DATA = /*DATA*/null/**/;
-const DUR = 69;
+const DUR = 79;
 const cl=(v,a=0,b=1)=>Math.max(a,Math.min(b,v)), out=x=>1-Math.pow(1-cl(x),4), inn=x=>Math.pow(cl(x),3), io=x=>{x=cl(x);return x*x*(3-2*x)};
 const seg=(t,a,d)=>cl((t-a)/d), mix=(a,b,p)=>a+(b-a)*p;
 const vis=(t,a,b,fi=.4,fo=.3)=>Math.min(out(seg(t,a,fi)),1-seg(t,b-fo,fo));
@@ -24,7 +24,7 @@ const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;'), num=n=>Math.round(n).
 const rnd=i=>{const x=Math.sin(i*127.1+11.7)*43758.5453;return x-Math.floor(x)};
 
 // Scenes
-const A=0,B=9,C=15.6,D=22,E=33.6,F=43.6,G=49.2,H=56.8-.2,I=64, END=DUR+9;
+const A=0,B=9,C=15.6,D=22,E=33.6,F=43.6,G=49.2,H=56.8-.2,J=64, I=74, END=DUR+9;
 
 function head(t,a,b,lines,style=''){
   if(t<a||t>b) return '';
@@ -48,6 +48,7 @@ function surface(t){
   for(let x=0;x<=1920;x+=6){
     const c=x<play?yOf(heapAt(x/1920*SPAN*1000)):1100;
     const wave=Math.sin(x/210+t*2.1)*(5+move)+Math.sin(x/97-t*2.9)*(3+move*.6);
+    if(t>J&&t<I+.4&&x>1340) { pts.push(`${x}px ${(mix(1130,405,io(seg(t,J+.7,1))-io(seg(t,I-.4,.5)))+wave*.8).toFixed(1)}px`); continue }
     pts.push(`${x}px ${mix(c,f+wave,m).toFixed(1)}px`);
   }
   return `polygon(0px 1100px,${pts.join(',')},1920px 1100px)`;
@@ -87,7 +88,7 @@ function graph(t){
 
 const RACE=[H+1.1,4.2]; // starts, and lasts for the 19 seconds Chrome's engine needs
 function race(t){
-  const o=vis(t,H+.5,I); if(o<=0) return ''; const R=DATA.race, p=seg(t,RACE[0],RACE[1]), now=p*R.chrome.s, X=120, W=1500; let g='';
+  const o=vis(t,H+.5,J); if(o<=0) return ''; const R=DATA.race, p=seg(t,RACE[0],RACE[1]), now=p*R.chrome.s, X=120, W=1500; let g='';
   [['bloodSeep',R.seep,'var(--hot)',520],["Chrome's Memory panel engine",R.chrome,'var(--fg)',730]].forEach(([n,r,c,y])=>{
     const s=Math.min(now,r.s), w=W*s/R.chrome.s, done=now>=r.s-1e-6;
     g+=`<text x="${X}" y="${y}" font-size="54" font-weight="700" font-family="Avenir Next Condensed" fill="var(--fg)">${n}</text><rect x="${X}" y="${y+26}" width="${W}" height="64" fill="var(--line)" opacity=".45"/><rect x="${X}" y="${y+26}" width="${w}" height="64" fill="${c}"/>`;
@@ -146,9 +147,17 @@ function content(t){
   h+=put(t,G+2,H,1010,440,DATA.two,'m','font-size:32px');
   h+=put(t,G+1.8,H,1010,384,'bloodSeep names both:','s');
   // H: a big project
-  h+=head(t,H+.1,I,['A real project: 4,050 files,','a 698 MB snapshot.']);
+  h+=head(t,H+.1,J,['A real project: 4,050 files,','a 698 MB snapshot.']);
   g+=race(t);
-  h+=put(t,H+.9,I,120,900,'6.2 million objects. Same Mac with 8 GB of memory, played faster than real time.','s','font-size:40px');
+  h+=put(t,H+.9,J,120,900,'6.2 million objects. Same Mac with 8 GB of memory, played faster than real time.','s','font-size:40px');
+  // J: the other tools. Facts from memlab 2.0.7: its package list, and its own guide.
+  h+=head(t,J+.1,I,['Others give you a toolbox.','This gives you the answer.']);
+  [['',430,'Chrome DevTools','memlab, by Meta','bloodSeep'],['Good at',545,'exploring by hand','testing web pages','one quick answer'],
+   ['What runs',680,'a browser','Node.js and 229 packages','one 0.5 MB program'],['To find a leak',815,'click through\nthe objects','write a test, or\ncompare 3 snapshots','run one\ncommand']].forEach(([n,y,...c],i)=>{
+    h+=put(t,J+.8+i*.45,I,120,y,n,'s','font-size:44px');
+    c.forEach((s,k)=>{ h+=put(t,J+.9+i*.45+k*.12,I,[400,835,1385][k],y,s,'s',`color:var(--fg);font-size:${i?48:52}px;line-height:1.12;font-weight:${i&&k<2?600:800}`) });
+  });
+  h+=put(t,J+2.8,I,120,990,'memlab 2.0.7, December 2026','s','font-size:32px');
   // I: end
   if(t>I){ const a=I+.1;
     h+=`<div style="left:104px;top:150px;overflow:hidden;height:520px;width:1800px"><div style="font:800 370px/1.3 'Avenir Next Condensed';letter-spacing:-.03em;color:var(--fg);transform:translateY(${(1-out(seg(t,a,.8)))*105}%)">bloodSeep</div></div>`;

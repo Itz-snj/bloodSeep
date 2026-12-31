@@ -221,8 +221,10 @@ priv fn points(g: Graph, member: Vec<bool>, v: u64) -> u64 {
 /// The global objects: `globalThis` in Node, and the window of every page and frame in Chrome.
 pub fn globals(s: Snapshot, fd: std.os.Fd, all: Tally) -> Vec<u32> needs { std.sys.Fs } fails { std.sys.IoError, Stopped } {
     let out: Vec<u32> = []
-    for e in s.graph.first[0].to_u64()..s.graph.first[1].to_u64() {
-        if s.graph.to[e] != NONE && s.edge(fd, e)?.kind == s.layout.shortcut { out.push(s.graph.to[e]) }
+    // The root is the first node, so its links are the first in the file.
+    let r = s.links()
+    for e in 0..s.graph.first[1].to_u64() {
+        if r.edge(fd, s.layout)?.kind == s.layout.shortcut && s.graph.to[e] != NONE { out.push(s.graph.to[e]) }
     }
     if !out.is_empty() { return out }
     // Some snapshots do not mark them. Then they can be told by their names.
@@ -248,7 +250,7 @@ pub fn shared(s: Snapshot, fd: std.os.Fd, t: Tree, kept: Vec<u64>) -> Vec<Class>
     }
     let out: Vec<Class> = []
     for c in tally.top(s, fd, 4)? {
-        if out.len() == 2 || c.bytes < kept[0] / 10 || c.label.starts_with("system / ") { continue }
+        if out.len() == 2 || c.bytes <= kept[0] / 10 || c.label.starts_with("system / ") { continue }
         let key = class_key(s, c.sample.to_u64())
         let best: u64 = 0
         let sample = c.sample
@@ -269,7 +271,8 @@ pub fn itself(s: Snapshot, fd: std.os.Fd, before: Vec<u32>, v: u32) -> str needs
         let x = s.edge(fd, e)?
         if x.kind == s.layout.internal && s.text(fd, small(x.label)?)? == "source" { return "source ${s.file_name(fd, up)?}" }
     }
-    "one string: \"${s.excerpt(fd, s.name[i], 60)?}\""
+    // Not what it says: that could be a password, and reports end up in logs and chats.
+    "one long string"
 }
 
 /// For every node, the node before it on a short path from the root. Paths that start at a global

@@ -5,7 +5,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-const here = import.meta.dirname, FPS = 30, WORKERS = 4, DUR = 69
+const here = import.meta.dirname, FPS = 30, WORKERS = 4, DUR = 79
 const CHROME = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'bloodseep-video-'))
 
