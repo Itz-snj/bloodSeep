@@ -90,7 +90,16 @@ Names in a snapshot can come from strangers, for example from a web request. blo
 
 ## Get it
 
-There are no ready-made downloads yet. With [Blood](https://blood-lang.org) 0.0.28:
+On a Mac with Apple Silicon and macOS 15 or newer:
+
+```sh
+curl -L https://github.com/Itz-snj/bloodSeep/releases/latest/download/bloodseep-macos-arm64.tar.gz | tar xz
+./bloodseep app.heapsnapshot
+```
+
+Use `curl` as shown. The program is not signed with an Apple developer account, so macOS blocks it if you download it in a browser.
+
+Anywhere else, or to build it yourself, use [Blood](https://blood-lang.org) 0.0.28. Only macOS has been tested.
 
 ```sh
 git clone https://github.com/Itz-snj/bloodSeep && cd bloodSeep
