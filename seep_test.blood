@@ -104,3 +104,13 @@ test "numbers are easy to read" {
     assert human(191980218) == "192 MB"
     assert human(5_000_000_000) == "5.0 GB"
 }
+
+test "file addresses and property names" {
+    assert unescape("/a%20b/%C3%A9.js") == "/a b/é.js"
+    assert unescape("/100%/%zz/%0A/x%2") == "/100%/%zz/%0A/x%2"
+    assert member("cache") == ".cache"
+    assert member("#secret") == ".#secret"
+    assert member("my list") == "[\"my list\"]"
+    assert member("2nd") == "[\"2nd\"]"
+    assert member("") == "[\"\"]"
+}

@@ -13,6 +13,8 @@ const look = async (...args) => {
   catch (e) { return { code: e.code, text: (e.stdout || '') + (e.stderr || ''), signal: e.signal }; }
 };
 const snap = async (how, n) => { const f = path.join(dir, `${how}-${n}.heapsnapshot`); await run('node', [leaks, how, f, String(n)]); return f; };
+// The part about the biggest holder, with its path on one line.
+const first = text => (text.split('WHAT HOLDS THE MEMORY\n\n')[1] || '').split('\n\n')[0].replace(/\n +->/g, ' ->');
 const line = word => fs.readFileSync(leaks, 'utf8').split('\n').findIndex(l => l.includes(word)) + 1;
 
 // Works out retained sizes from the definition: take the object away, add up what the root cannot reach.
@@ -41,21 +43,65 @@ const human = n => { const t = Math.round(n / 1e5); return n < 1e6 ? `${(n / 1e3
 
 (async () => {
   const want = {
-    map: ['globalThis.shop.orderCache', 'x Order', 'orderCache'], closure: ['process._events.SIGWINCH -> function onResize()', 'x Order', 'seen'],
-    list: ['globalThis.queue\n', 'a linked list', 'queue'], emitter: ['globalThis.bus._events.tick', 'x (function)', 'tick'],
+    map: ['globalThis.shop.orderCache', 'x Order', 'orderCache'], closure: ['process._events.SIGWINCH -> function onResize() at examples/leaks.js:', 'x Order', 'seen'],
+    list: ['  globalThis.queue\n', 'a linked list', 'queue'], emitter: ['globalThis.bus._events.tick', 'x (function)', 'tick'],
     module: ['-> variable held', 'x Order', 'held'], weakmap: ['globalThis.liveKeys', 'x Key', 'liveKeys'],
+    index: ['globalThis.store', 'in .list\n', 'store'], names: ['globalThis.app["my list"]', 'x Größe, ', 'my list'], text: ['globalThis.hugeText', 'one string: "', 'hugeText'],
   };
   const files = {};
   await Promise.all([...Object.keys(want), 'none'].map(async how => files[how] = await snap(how, 20000)));
   for (const [how, [where, what, name]] of Object.entries(want)) {
-    const r = await look(files[how]), top = r.text.split('WHAT HOLDS THE MEMORY')[1] || '';
-    say(r.code === 0 && top.split('\n')[2].concat('\n').includes(where), `${how}: names the holder`, r.text);
+    const r = await look(files[how]), top = first(r.text) + '\n';
+    say(r.code === 0 && top.includes(where), `${how}: names the holder`, r.text);
     say(top.includes(what), `${how}: names what it holds`, r.text);
-    say(top.split('\n')[2].includes(` ${human(truth(files[how], name))} `), `${how}: right size (${human(truth(files[how], name))})`, r.text);
+    say(top.split('\n')[0].includes(` ${human(truth(files[how], name))} `), `${how}: right size (${human(truth(files[how], name))})`, r.text);
   }
   const r = await look(files.map);
   say(r.text.includes(`examples/leaks.js:${line('class Order')})`), 'finds the source line of the class', r.text);
   say((await look(files.emitter)).text.includes(`examples/leaks.js:${line("bus.on('tick'")})`), 'finds the source line of a listener', '');
+  const store = first((await look(files.index)).text);
+  say(store.includes('in .byId'), 'names every list that holds the same objects', store);
+
+  const both = (await look(await snap('shared', 20000))).text;
+  say(/20,000 x Order  \(class at .*\)\n +held in more than one way/.test(both) && /one way to the largest: (globalThis\.sessions|process\._events)/.test(both), 'does not hide objects with several holders', both);
+
+  // Other ways to make a snapshot.
+  const odd = path.join(dir, 'a folder é'); fs.mkdirSync(odd);
+  const other = async (name, tool, file, code, want) => {
+    const f = path.join(odd, file), out = path.join(odd, name + '.heapsnapshot'); fs.writeFileSync(f, code);
+    try { await run(tool, [f, out], { cwd: odd }); } catch (e) { if (e.code === 'ENOENT') return console.log(`skipped ${name}: ${tool} is not installed`); throw e; }
+    const x = await look(out); say(x.code === 0 && want.every(w => first(x.text).includes(w)), name, x.text);
+  };
+  const item = (cls, n = 20000) => `class ${cls}{constructor(i){this.i=i;this.s='${cls} '+i}}\nconst kept=[];for(let i=0;i<${n};i++)kept.push(new ${cls}(i));globalThis.kept=kept;\n`;
+  await Promise.all([
+    other('bun', 'bun', 'b.js', item('Trade') + "await Bun.write(process.argv[2],Bun.generateHeapSnapshot('v8'))", ['globalThis.kept', '20,000 x Trade']),
+    other('es-module', 'node', 'm.mjs', item('Mod') + "(await import('v8')).writeHeapSnapshot(process.argv[2])", ['globalThis.kept', '20,000 x Mod', 'a folder é/m.mjs:1)']),
+    other('worker', 'node', 'w.js', `const W=require('worker_threads');if(W.isMainThread){const w=new W.Worker(__filename);w.on('message',async()=>(await w.getHeapSnapshot()).pipe(require('fs').createWriteStream(process.argv[2])).on('finish',()=>w.terminate()))}else{${item('Job')}W.parentPort.postMessage(1);setInterval(()=>kept.length,1e5)}`, ['20,000 x Job']),
+    other('allocation-tracking', 'node', 't.js', `const s=new(require('inspector').Session)(),fs=require('fs'),fd=fs.openSync(process.argv[2],'w');s.connect();s.on('HeapProfiler.addHeapSnapshotChunk',m=>fs.writeSync(fd,m.params.chunk));s.post('HeapProfiler.startTrackingHeapObjects',{trackAllocations:true});${item('Tick')}s.post('HeapProfiler.stopTrackingHeapObjects')`, ['globalThis.kept', '20,000 x Tick']),
+  ]);
+
+  // The same snapshot, written the way other versions of V8 would.
+  const plain = first((await look(files.map)).text), at = line('class Order');
+  const rewrite = async (name, change, want) => {
+    const s = JSON.parse(fs.readFileSync(files.map)); change(s, s.snapshot.meta); const f = path.join(dir, name + '.heapsnapshot'); fs.writeFileSync(f, JSON.stringify(s));
+    const x = await look(f); say(x.code === 0 && first(x.text) === want, `version: ${name}`, `${first(x.text)}\n--- wanted\n${want}`);
+  };
+  const relist = (list, width, f) => { const out = []; for (let i = 0; i < list.length; i += width) out.push(...f(list.slice(i, i + width))); return out; };
+  await rewrite('old, without places or detachedness', (s, m) => {
+    delete m.location_fields; delete s.locations; m.node_fields.pop(); m.node_types.pop();
+    s.nodes = relist(s.nodes, 6, n => n.slice(0, 5)); s.edges = relist(s.edges, 3, e => [e[0], e[1], e[2] / 6 * 5]);
+  }, plain.replace(/  \(class at .*\)/, ''));
+  await rewrite('new, with more fields in another order', (s, m) => {
+    m.node_fields = ['future', 'id', 'type', 'name', 'edge_count', 'self_size', 'detachedness']; m.node_types.unshift('number'); m.node_types = [m.node_types[1], ...m.node_types.slice(2)];
+    s.nodes = relist(s.nodes, 6, n => [99, n[2], n[0], n[1], n[4], n[3], n[5]]); s.edges = relist(s.edges, 3, e => [e[0], e[1], e[2] / 6 * 7]);
+    const scripts = new Map(); s.nodes.forEach((x, i) => { if (i % 7 === 3 && s.strings[x].endsWith('examples/leaks.js') && m.node_types[0][s.nodes[i - 1]] === 'code') scripts.set('ours', i - 3); });
+    m.location_fields = ['object_index', 'script_id', 'script_object_index', 'line', 'column'];
+    s.locations = relist(s.locations, 4, l => [l[0] / 6 * 7, l[1], scripts.get('ours'), l[2], l[3]]);
+  }, plain);
+  await rewrite('browser, with removed page elements', (s, m) => {
+    for (let i = 0; i < s.nodes.length; i += 6) if (s.strings[s.nodes[i + 1]] === 'Order' && m.node_types[0][s.nodes[i]] === 'object') s.nodes[i + 5] = 2;
+  }, plain + '  (removed from the page, but still in memory)');
+
   const none = await look(files.none);
   say(none.code === 0 && none.text.includes('No single object'), 'a healthy program has no culprit', none.text);
   const grew = await look(await snap('map', 1000), files.map);

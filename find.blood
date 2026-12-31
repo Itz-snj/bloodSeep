@@ -8,6 +8,8 @@ pub struct Class {
     sample: u32,
     count: u64,
     bytes: u64,
+    /// How many of them are page elements that were taken off the page.
+    detached: u64,
 }
 
 /// One object that keeps a lot of memory alive.
@@ -43,18 +45,20 @@ pub fn class_label(s: Snapshot, fd: std.os.Fd, key: u64) -> str needs { std.sys.
 /// Counts and bytes per class. Few names are class names, so classes get small numbers of their own.
 pub struct Tally { slot: Vec<u32>, all: Vec<Entry> }
 @derive(Copy)
-priv struct Entry { key: u64, sample: u32, count: u64, bytes: u64 }
+priv struct Entry { key: u64, sample: u32, count: u64, bytes: u64, detached: u64 }
 
 pub fn Tally.new(s: Snapshot) -> Tally { Tally { slot: Vec.filled(s.texts + 16, NONE), all: [] } }
 
-pub fn Tally.add(mut t: Tally, key: u64, v: u64, bytes: u64) {
+pub fn Tally.add(mut t: Tally, s: Snapshot, v: u64, bytes: u64) {
+    let key = class_key(s, v)
     if t.slot[key] == NONE {
         t.slot[key] = t.all.len().to_u32()
-        t.all.push(Entry { key: key, sample: v.to_u32(), count: 0, bytes: 0 })
+        t.all.push(Entry { key: key, sample: v.to_u32(), count: 0, bytes: 0, detached: 0 })
     }
     let i = t.slot[key].to_u64()
     t.all[i].count += 1
     t.all[i].bytes += bytes
+    if !s.detached.is_empty() && s.detached.contains(v.to_u32()) { t.all[i].detached += 1 }
 }
 
 /// The classes with the most bytes, largest first.
@@ -66,11 +70,11 @@ pub fn Tally.top(t: Tally, s: Snapshot, fd: std.os.Fd, most: u64) -> Vec<Class> 
     for e in sorted {
         let label = class_label(s, fd, e.key)?
         // V8 has three kinds of string. The reader does not care.
-        if seen.get_cloned(label) is .Some(i) { out[i].count += e.count; out[i].bytes += e.bytes; continue }
+        if seen.get_cloned(label) is .Some(i) { out[i].count += e.count; out[i].bytes += e.bytes; out[i].detached += e.detached; continue }
         if out.len() == most { break }
         seen.insert(label.clone(), out.len())
         let sample = if e.key >= 16 || e.key == KIND_CLOSURE.to_u64() { e.sample } else { NONE }
-        out.push(Class { label: label, sample: sample, count: e.count, bytes: e.bytes })
+        out.push(Class { label: label, sample: sample, count: e.count, bytes: e.bytes, detached: e.detached })
     }
     out.sort_by({ a, b => b.bytes.cmp(a.bytes) })
     out
@@ -122,7 +126,9 @@ pub fn holders(s: Snapshot, t: Tree, kept: Vec<u64>) -> Vec<Holder> {
         if lists.get_cloned(i) is .Some(n) { found.push(Holder { at: i, bytes: kept[i], chain: n }); continue }
         if lists.contains(head[j]) { continue }
         if s.kind[t.node[i].to_u64()] == KIND_SYNTHETIC { continue }
-        if kept[i] - (inside.get_cloned(i) ?? 0) >= limit { found.push(Holder { at: i, bytes: kept[i], chain: 0 }) }
+        // Someone further down may hold nearly all of it. Then this one is only on the way.
+        let direct = kept[i] - (inside.get_cloned(i) ?? 0)
+        if direct >= limit && direct >= kept[i] / 4 { found.push(Holder { at: i, bytes: kept[i], chain: 0 }) }
     }
     // An array object and the storage behind it are one thing to a person.
     let out: Vec<Holder> = []
@@ -156,7 +162,7 @@ pub fn contents(s: Snapshot, fd: std.os.Fd, t: Tree, kept: Vec<u64>, h: Holder) 
     let tally = Tally.new(s)
     if h.chain == 0 {
         for i in h.at + 1..kept.len() {
-            if t.idom[i].to_u64() == h.at { tally.add(class_key(s, t.node[i].to_u64()), t.node[i].to_u64(), kept[i]) }
+            if t.idom[i].to_u64() == h.at { tally.add(s, t.node[i].to_u64(), kept[i]) }
         }
     } else {
         let within = Vec.filled(kept.len(), false)
@@ -165,13 +171,105 @@ pub fn contents(s: Snapshot, fd: std.os.Fd, t: Tree, kept: Vec<u64>, h: Holder) 
             if i > h.at && !within[t.idom[i].to_u64()] { continue }
             within[i] = true
             let v = t.node[i].to_u64()
-            tally.add(class_key(s, v), v, s.bytes(v))
+            tally.add(s, v, s.bytes(v))
         }
     }
     let out: Vec<Class> = []
     // A few stray bytes next to a million sessions explain nothing.
-    for c in tally.top(s, fd, 3)? { if c.bytes >= h.bytes / 10 { out.push(c.clone()) } }
+    for c in tally.top(s, fd, 4)? {
+        // The one array inside a list is the list itself.
+        if out.len() == 3 || c.bytes < h.bytes / 10 || (c.count == 1 && c.label == "(array)") { continue }
+        out.push(c.clone())
+    }
     out
+}
+
+/// Several variables can hold the same objects, for example a list and an index. Then the holder is
+/// whatever has all those variables. This finds the lists themselves: the nodes that point at more
+/// than half of the objects of the same class as `sample`.
+pub fn lists(s: Snapshot, t: Tree, h: Holder, sample: u32, count: u64) -> Vec<u32> {
+    if h.chain > 0 || sample == NONE || count < 10 { return [] }
+    let key = class_key(s, sample.to_u64())
+    let member = Vec.filled(s.kind.len(), false)
+    let storage: Vec<u64> = [t.node[h.at].to_u64()]
+    for i in h.at + 1..t.node.len() {
+        if t.idom[i].to_u64() != h.at { continue }
+        let v = t.node[i].to_u64()
+        if s.kind[v] == KIND_ARRAY { storage.push(v) }
+        if class_key(s, v) == key { member[v] = true }
+    }
+    // The usual case: the holder is the list. Nothing to add.
+    for v in storage { if points(s.graph, member, v) * 2 >= count { return [] } }
+    let found: Vec<(u64, u32)> = []
+    for v in 0..s.kind.len() {
+        if s.graph.first[v + 1] - s.graph.first[v] < 5 || member[v] || t.number[v] == NONE { continue }
+        let n = points(s.graph, member, v)
+        if n * 2 >= count { found.push((n, v.to_u32())) }
+    }
+    found.sort_by({ a, b => b.0.cmp(a.0) })
+    let out: Vec<u32> = []
+    for (_, v) in found { if out.len() < 3 { out.push(v) } }
+    out
+}
+
+priv fn points(g: Graph, member: Vec<bool>, v: u64) -> u64 {
+    let n: u64 = 0
+    for e in g.first[v].to_u64()..g.first[v + 1].to_u64() { if g.to[e] != NONE && member[g.to[e].to_u64()] { n += 1 } }
+    n
+}
+
+/// The global objects: `globalThis` in Node, and the window of every page and frame in Chrome.
+pub fn globals(s: Snapshot, fd: std.os.Fd, all: Tally) -> Vec<u32> needs { std.sys.Fs } fails { std.sys.IoError, Stopped } {
+    let out: Vec<u32> = []
+    for e in s.graph.first[0].to_u64()..s.graph.first[1].to_u64() {
+        if s.graph.to[e] != NONE && s.edge(fd, e)?.kind == s.layout.shortcut { out.push(s.graph.to[e]) }
+    }
+    if !out.is_empty() { return out }
+    // Some snapshots do not mark them. Then they can be told by their names.
+    for e in all.all {
+        if e.key < 16 || s.kind[e.sample.to_u64()] != KIND_OBJECT { continue }
+        let name = s.text(fd, (e.key - 16).to_u32())?
+        if name.starts_with("Window [JSGlobalObject]") || name.starts_with("Window / ") || name == "global (global*)" { out.push(e.sample) }
+    }
+    out
+}
+
+/// Objects that no single holder explains, because they can be reached in several separate ways.
+/// Only classes that make up a tenth of the memory, at most two. `sample` is the largest one of each.
+pub fn shared(s: Snapshot, fd: std.os.Fd, t: Tree, kept: Vec<u64>) -> Vec<Class> needs { std.sys.Fs } fails { std.sys.IoError, Stopped } {
+    let tally = Tally.new(s)
+    let loose: Vec<u64> = []
+    for i in 1..kept.len() {
+        if s.kind[t.node[t.idom[i].to_u64()].to_u64()] != KIND_SYNTHETIC || kept[i] >= kept[0] / SHARE + 1 { continue }
+        let v = t.node[i].to_u64()
+        if s.kind[v] != KIND_OBJECT { continue }
+        tally.add(s, v, kept[i])
+        loose.push(i)
+    }
+    let out: Vec<Class> = []
+    for c in tally.top(s, fd, 4)? {
+        if out.len() == 2 || c.bytes < kept[0] / 10 || c.label.starts_with("system / ") { continue }
+        let key = class_key(s, c.sample.to_u64())
+        let best: u64 = 0
+        let sample = c.sample
+        for i in loose { if kept[i] > best && class_key(s, t.node[i].to_u64()) == key { best = kept[i]; sample = t.node[i] } }
+        out.push(Class { label: c.label.clone(), sample: sample, count: c.count, bytes: c.bytes, detached: c.detached })
+    }
+    out
+}
+
+/// When most of what an object holds is the object itself, it is one big string or buffer.
+pub fn itself(s: Snapshot, fd: std.os.Fd, before: Vec<u32>, v: u32) -> str needs { std.sys.Fs } fails { std.sys.IoError, Stopped } {
+    let i = v.to_u64()
+    if s.kind[i] == KIND_ARRAY || s.kind[i] == KIND_OBJECT { return "the list or object itself, not what is in it" }
+    if s.kind[i] != KIND_STRING { return "one ${class_label(s, fd, class_key(s, i))?}" }
+    let up = before[i].to_u64()
+    for e in s.graph.first[up].to_u64()..s.graph.first[up + 1].to_u64() {
+        if s.graph.to[e] != v { continue }
+        let x = s.edge(fd, e)?
+        if x.kind == s.layout.internal && s.text(fd, small(x.label)?)? == "source" { return "source ${s.file_name(fd, up)?}" }
+    }
+    "one string: \"${s.excerpt(fd, s.name[i], 60)?}\""
 }
 
 /// For every node, the node before it on a short path from the root. Paths that start at a global
@@ -220,8 +318,10 @@ pub fn way(s: Snapshot, fd: std.os.Fd, before: Vec<u32>, v: u32) -> Vec<Step> ne
         let a = nodes[i - 1].to_u64()
         let b = nodes[i]
         let which = s.graph.first[a].to_u64()
-        while s.graph.to[which] != b { which += 1 }
-        let part = step(s, fd, a, b.to_u64(), s.edge(fd, which)?)?
+        let last = s.graph.first[a + 1].to_u64()
+        while which < last && s.graph.to[which] != b { which += 1 }
+        // A global object may have been picked by name, without a link from the root.
+        let part = if which == last { Step { text: "globalThis", function: NONE } } else { step(s, fd, a, b.to_u64(), s.edge(fd, which)?)? }
         // Node's own functions lead to `process`. Everybody knows what that is.
         if part.text == " -> variable process" { out = [Step { text: "process", function: NONE }] }
         else if !part.text.is_empty() { out.push(part) }
@@ -240,7 +340,7 @@ priv fn step(s: Snapshot, fd: std.os.Fd, a: u64, b: u64, e: Edge) -> Step needs 
     let none = Step { text: "", function: NONE }
     if e.kind == l.shortcut { return Step { text: "globalThis", function: NONE } }
     if s.kind[a] == KIND_SYNTHETIC {
-        return if s.kind[b] == KIND_SYNTHETIC { Step { text: "${s.text(fd, s.name[b])?} ", function: NONE } } else { none }
+        return if s.kind[b] == KIND_SYNTHETIC && a != 0 { Step { text: "${s.text(fd, s.name[b])?} ", function: NONE } } else { none }
     }
     if e.kind == l.element { return Step { text: "[${e.label}]", function: NONE } }
     if e.kind == l.hidden { return none }
@@ -250,5 +350,16 @@ priv fn step(s: Snapshot, fd: std.os.Fd, a: u64, b: u64, e: Edge) -> Step needs 
         let name = s.text(fd, s.name[a])?
         return Step { text: " -> function ${if name.is_empty() { "(anonymous)" } else { "$name()" }}", function: a.to_u32() }
     }
-    Step { text: if e.kind == l.context { " -> variable $label" } else { ".$label" }, function: NONE }
+    Step { text: if e.kind == l.context { " -> variable $label" } else { member(label) }, function: NONE }
+}
+
+/// `.name`, or `["any name"]` when it would not work with a dot.
+pub fn member(label: str) -> str {
+    let plain = label.len() > 0 && (label.byte(0) < 48 || label.byte(0) > 57)
+    for i in 0..label.len() {
+        let c = label.byte(i)
+        let fine = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 || c == 36 || c >= 128 || (c == 35 && i == 0)
+        if !fine { plain = false }
+    }
+    if plain { ".$label" } else { "[\"$label\"]" }
 }

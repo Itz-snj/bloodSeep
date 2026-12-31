@@ -22,6 +22,14 @@ const leaks = {
   module() { for (let i = 0; i < N; i++) held.push(new Order(i)); setInterval(() => held.length, 1e6).unref(); },
   // WeakMap values, alive because their keys are.
   weakmap() { const w = new WeakMap(); globalThis.liveKeys = []; for (let i = 0; i < N; i++) { const k = new Key(i); liveKeys.push(k); w.set(k, new Order(i)); } globalThis.w = w; },
+  // The same objects in a list and in an index. Clearing only one of them frees nothing.
+  index() { const store = { list: [], byId: new Map() }; for (let i = 0; i < N; i++) { const o = new Order(i); store.list.push(o); store.byId.set(i, o); } globalThis.store = store; },
+  // The same objects, held by two variables that have nothing to do with each other.
+  shared() { globalThis.sessions = []; const audit = []; process.on('SIGWINCH', () => audit.length); for (let i = 0; i < N; i++) { const o = new Order(i); sessions.push(o); audit.push(o); } },
+  // Names that do not fit after a dot.
+  names() { class Größe { constructor(i) { this.id = i; this.note = 'größe ' + i; } } const a = []; for (let i = 0; i < N; i++) a.push(new Größe(i)); globalThis.app = { 'my list': a }; },
+  // One huge string.
+  text() { globalThis.hugeText = JSON.stringify(Array.from({ length: N * 10 }, (_, i) => i)); },
   none() {},
 };
 leaks[how]();

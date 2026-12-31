@@ -44,8 +44,10 @@ priv fn pad(text: str, width: u64) -> str {
     out
 }
 
-/// A path as seen from the current folder.
+/// A path as seen from the current folder, or from the package it belongs to.
 priv fn near(path: str) -> str needs { std.sys.Env } {
+    let parts = path.split("/node_modules/")
+    if parts.len() > 1 { return "node_modules/${parts[parts.len() - 1]}" }
     let here = "${std.sys.Env.var("PWD") ?? "?"}/"
     if path.starts_with(here) { path.replace(here, "") } else { path.clone() }
 }
@@ -60,7 +62,7 @@ priv fn census(path: str) -> std.Map<str, Class> needs { std.sys.Fs } fails { st
     defer { std.sys.Fs.close(move fd) ?? () }
     let s = load(fd)?
     let tally = Tally.new(s)
-    for v in 0..s.kind.len() { tally.add(class_key(s, v), v, s.bytes(v)) }
+    for v in 0..s.kind.len() { tally.add(s, v, s.bytes(v)) }
     let out: std.Map<str, Class> = std.Map.new()
     for c in tally.top(s, fd, NONE.to_u64())? { out.insert(c.label.clone(), c.clone()) }
     out
@@ -70,14 +72,40 @@ priv fn census(path: str) -> std.Map<str, Class> needs { std.sys.Fs } fails { st
 priv fn say_growth(old: std.Map<str, Class>, now: Vec<Class>) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let grown: Vec<Class> = []
     for c in now {
-        let was = old.get_cloned(c.label) ?? Class { label: "", sample: NONE, count: 0, bytes: 0 }
-        if c.count > was.count && c.bytes > was.bytes { grown.push(Class { label: c.label.clone(), sample: NONE, count: c.count - was.count, bytes: c.bytes - was.bytes }) }
+        let was = old.get_cloned(c.label) ?? Class { label: "", sample: NONE, count: 0, bytes: 0, detached: 0 }
+        if c.count > was.count && c.bytes > was.bytes { grown.push(Class { label: c.label.clone(), sample: NONE, count: c.count - was.count, bytes: c.bytes - was.bytes, detached: 0 }) }
     }
     grown.sort_by({ a, b => b.bytes.cmp(a.bytes) })
     say("WHAT GREW\n")?
     if grown.is_empty() { say("  Nothing.")? }
     for i in 0..std.num.min<u64>(grown.len(), 8) { say("  ${pad("+${human(grown[i].bytes)}", 10)}  ${pad("+${commas(grown[i].count)}", 12)} x ${grown[i].label}")? }
     say("")?
+}
+
+const MARGIN: str = "                 "
+
+/// A path in words, with a new line for every function or variable on the way.
+priv fn tell(way: Vec<Step>, places: std.Map<u32, str>) -> str needs { std.sys.Env } {
+    let line = ""
+    for x in way {
+        line = if x.text.starts_with(" -> ") { "$line\n$MARGIN${x.text.trim()}" } else { "$line${x.text}" }
+        if places.get_cloned(x.function) is .Some(p) { if !p.starts_with("node:") { line = "$line at ${near(p)}" } }
+    }
+    line.trim()
+}
+
+/// Where a class or function was written, when that is known.
+priv fn origin(c: Class, places: std.Map<u32, str>) -> str needs { std.sys.Env } {
+    match places.get_cloned(c.sample) {
+        .Some(p) => if c.label == "(function)" { "  (one of them at ${near(p)})" } else { "  (class at ${near(p)})" },
+        .None => "",
+    }
+}
+
+priv fn gone(c: Class) -> str {
+    if c.detached == 0 { "" }
+    else if c.detached == c.count { "  (removed from the page, but still in memory)" }
+    else { "  (${commas(c.detached)} of them removed from the page, but still in memory)" }
 }
 
 priv fn run(before: Option<str>, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Stopped } {
@@ -92,47 +120,63 @@ priv fn run(before: Option<str>, path: str) needs { std.sys.Env, std.sys.Fs, std
     say("$path\n${human(kept[0])} in ${commas(t.node.len())} objects\n")?
 
     let tally = Tally.new(s)
-    for v in 0..s.kind.len() { tally.add(class_key(s, v), v, s.bytes(v)) }
+    for v in 0..s.kind.len() { tally.add(s, v, s.bytes(v)) }
     if !old.is_empty() { say_growth(old, tally.top(s, fd, NONE.to_u64())?)? }
 
     let found = holders(s, t, kept)
-    if found.is_empty() { say("No single object holds more than 5% of the memory. It is spread out:\n")? }
+    let loose = shared(s, fd, t, kept)?
+    if found.is_empty() && loose.is_empty() { say("No single object holds more than 5% of the memory. It is spread out:\n")? }
     else {
         say("WHAT HOLDS THE MEMORY\n")?
-        let globals: Vec<u32> = []
-        for e in s.graph.first[0].to_u64()..s.graph.first[1].to_u64() {
-            if s.graph.to[e] != NONE && s.edge(fd, e)?.kind == s.layout.shortcut { globals.push(s.graph.to[e]) }
-        }
-        let road = paths(s.graph, globals)
+        let road = paths(s.graph, globals(s, fd, tally)?)
         found.truncate(5)
         let ways: Vec<Vec<Step>> = []
         let insides: Vec<Vec<Class>> = []
+        let loose_ways: Vec<Vec<Step>> = []
         let wanted: std.Set<u32> = std.Set.new()
         for h in found {
             ways.push(way(s, fd, road, t.node[h.at])?)
             insides.push(contents(s, fd, t, kept, h)?)
         }
+        for c in loose { loose_ways.push(way(s, fd, road, c.sample)?); wanted.insert(c.sample) }
+        for w in loose_ways { for x in w { if x.function != NONE { wanted.insert(x.function) } } }
         for w in ways { for x in w { if x.function != NONE { wanted.insert(x.function) } } }
         for c in insides { for x in c { if x.sample != NONE { wanted.insert(x.sample) } } }
         let places = s.places(fd, wanted)?
         for i in 0..found.len() {
             let h = found[i]
-            let line = ""
-            for x in ways[i] {
-                line = "$line${x.text}"
-                if places.get_cloned(x.function) is .Some(p) { if !p.starts_with("node:") { line = "$line at ${near(p)}" } }
-            }
-            say("  ${pad("${h.bytes * 100 / kept[0]}%", 4)}  ${human(h.bytes)}  $line")?
-            if h.chain > 0 { say("        a linked list, more than ${commas(h.chain)} long")? }
+            let v = t.node[h.at]
+            let route = tell(ways[i], places)
+            say("${pad("${h.bytes * 100 / kept[0]}%", 6)} ${pad(human(h.bytes), 8)}  $route")?
+            if h.chain > 0 { say("${MARGIN}a linked list, more than ${commas(h.chain)} long")? }
+            if s.bytes(v.to_u64()) >= h.bytes / 2 { {
+                let what = itself(s, fd, road, v)?
+                say("$MARGIN${if what.starts_with("source ") { "the source code of ${near(what.replace("source ", ""))}" } else { what }}")?
+            } }
+            else if insides[i].is_empty() { say("${MARGIN}many things of different types")? }
             for c in insides[i] {
-                let from = match places.get_cloned(c.sample) { .Some(p) => if c.label == "(function)" { "  (one of them at ${near(p)})" } else { "  (class at ${near(p)})" }, .None => "" }
-                say("        ${commas(c.count)} x ${c.label}, ${human(c.bytes)}$from")?
+                say("${MARGIN}holds ${commas(c.count)} x ${c.label}, ${human(c.bytes)}${origin(c, places)}${gone(c)}")?
+            }
+            if insides[i].is_empty() { say("")?; continue }
+            let told: Vec<str> = []
+            for x in lists(s, t, h, insides[i][0].sample, insides[i][0].count) {
+                let there = tell(way(s, fd, road, x)?, places)
+                if there == route || told.contains(there) { continue }
+                let short = if there.starts_with(route) { there.replace(route, "").replace("-> variable", "variable").trim() } else { there.clone() }
+                say("${MARGIN}   in ${short}")?
+                told.push(there)
             }
             say("")?
         }
+        for i in 0..loose.len() {
+            let c = loose[i]
+            say("${pad("${c.bytes * 100 / kept[0]}%", 6)} ${pad(human(c.bytes), 8)}  ${commas(c.count)} x ${c.label}${origin(c, places)}${gone(c)}")?
+            say("${MARGIN}held in more than one way, so letting go in one place is not enough")?
+            say("${MARGIN}one way to the largest: ${tell(loose_ways[i], places)}\n")?
+        }
     }
     say("WHAT IT IS MADE OF\n")?
-    for c in tally.top(s, fd, 8)? { say("  ${pad(human(c.bytes), 9)}  ${pad(commas(c.count), 11)} x ${c.label}")? }
+    for c in tally.top(s, fd, 8)? { say("  ${pad(human(c.bytes), 9)}  ${pad(commas(c.count), 11)} x ${c.label}${gone(c)}")? }
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {

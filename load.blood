@@ -30,6 +30,8 @@ pub struct Snapshot {
     /// Bytes of each node itself. The rare one that does not fit is `NONE` here and listed in `huge`.
     size: Vec<u32>,
     huge: std.Map<u32, u64>,
+    /// Page elements that were taken off the page. Only browsers have these.
+    detached: std.Set<u32>,
     graph: Graph,
     layout: Layout,
     edge_marks: Vec<u64>,
@@ -128,6 +130,7 @@ priv fn Reader.skip_text(mut r: Reader, fd: std.os.Fd) -> bool needs { std.sys.F
             while i < v.len {
                 let c = v[i]
                 i += 1
+                if !first && !digits && !escaped && c != 34 && c != 92 { continue }
                 if escaped { escaped = false; first = false; continue }
                 if c == 34 { done = true; break }
                 if c == 92 { escaped = true; digits = false; continue }
@@ -174,12 +177,14 @@ priv fn Reader.text(mut r: Reader, fd: std.os.Fd, limit: u64) -> str needs { std
 /// Positions of the fields seep needs. V8 has added fields over the years, so the header is asked.
 pub struct Layout {
     nodes: u64, edges: u64,
-    node_width: u64, kind: u64, name: u64, size: u64, count: u64,
+    node_width: u64, kind: u64, name: u64, size: u64, count: u64, detached: u64,
     edge_width: u64, edge_kind: u64, label: u64, target: u64,
     kinds: Vec<u8>,
     weak: u64, shortcut: u64, internal: u64, element: u64, hidden: u64, context: u64,
     /// Fields per source location, or 0 in old snapshots that have none.
-    place_width: u64,
+    place_width: u64, place_node: u64, place_script: u64, place_line: u64,
+    /// Newer versions of V8 also give the node of the script itself.
+    place_file: u64,
 }
 
 priv fn index_of(c: std.json.Cursor, want: str) -> u64 fails { std.json.Bad, Stopped } {
@@ -190,6 +195,14 @@ priv fn index_of(c: std.json.Cursor, want: str) -> u64 fails { std.json.Bad, Sto
         i += 1
     }
     fail Stopped { why: "this snapshot has no '$want' field, so seep does not know how to read it" }
+}
+
+/// Like `index_of`, for fields that may be missing.
+priv fn place(fields: Option<std.json.Cursor>, want: str) -> u64 fails { std.json.Bad } {
+    match fields {
+        .Some(f) => index_of(f, want) catch { Stopped { .. } => NONE.to_u64(), _ => ? },
+        .None => NONE.to_u64(),
+    }
 }
 
 priv fn width(c: std.json.Cursor) -> u64 fails { std.json.Bad } {
@@ -206,6 +219,7 @@ priv fn layout(head: [u8]) -> Layout fails { std.json.Bad, Stopped } {
     let ef = meta.field("edge_fields")?
     let names = meta.field("node_types")?.index(0)?
     let edge_names = meta.field("edge_types")?.index(0)?
+    let pf = meta.opt_field("location_fields")?
     let kinds: Vec<u8> = []
     let known = ["hidden", "array", "string", "object", "code", "closure", "regexp", "number", "native", "synthetic", "concatenated string", "sliced string", "symbol", "bigint", "object shape"]
     while names.next_elem()? is .Some(e) {
@@ -218,11 +232,15 @@ priv fn layout(head: [u8]) -> Layout fails { std.json.Bad, Stopped } {
         nodes: top.field("node_count")?.as_u64()?, edges: top.field("edge_count")?.as_u64()?,
         node_width: width(nf)?, kind: index_of(nf, "type")?, name: index_of(nf, "name")?,
         size: index_of(nf, "self_size")?, count: index_of(nf, "edge_count")?,
+        // Newer than the other fields.
+        detached: index_of(nf, "detachedness") catch { Stopped { .. } => NONE.to_u64(), _ => ? },
         edge_width: width(ef)?, edge_kind: index_of(ef, "type")?, label: index_of(ef, "name_or_index")?, target: index_of(ef, "to_node")?,
         kinds: kinds,
         weak: index_of(edge_names, "weak")?, shortcut: index_of(edge_names, "shortcut")?, internal: index_of(edge_names, "internal")?,
         element: index_of(edge_names, "element")?, hidden: index_of(edge_names, "hidden")?, context: index_of(edge_names, "context")?,
-        place_width: match meta.opt_field("location_fields")? { .Some(f) => width(f)?, .None => 0 },
+        place_width: if pf is .Some(f) { width(f)? } else { 0 },
+        place_node: place(pf, "object_index")?, place_script: place(pf, "script_id")?,
+        place_line: place(pf, "line")?, place_file: place(pf, "script_object_index")?,
     }
 }
 
@@ -256,6 +274,7 @@ pub fn load(fd: std.os.Fd) -> Snapshot needs { std.sys.Fs } fails { std.sys.IoEr
     let name: Vec<u32> = Vec.with_capacity(l.nodes)
     let size: Vec<u32> = Vec.with_capacity(l.nodes)
     let huge: std.Map<u32, u64> = std.Map.new()
+    let detached: std.Set<u32> = std.Set.new()
     let first: Vec<u32> = Vec.with_capacity(l.nodes + 1)
     first.push(0)
     let sum: u64 = 0
@@ -269,6 +288,7 @@ pub fn load(fd: std.os.Fd) -> Snapshot needs { std.sys.Fs } fails { std.sys.IoEr
                 if n < NONE.to_u64() { size.push(n.to_u32()) }
                 else { size.push(NONE); huge.insert(i.to_u32(), n) }
             } else if f == l.count { sum += n }
+            else if f == l.detached && n == 2 { detached.insert(i.to_u32()) }
         }
         if sum > l.edges { fail Stopped { why: "the snapshot is damaged: its objects have more links than its header says" } }
         first.push(sum.to_u32())
@@ -278,13 +298,17 @@ pub fn load(fd: std.os.Fd) -> Snapshot needs { std.sys.Fs } fails { std.sys.IoEr
     let to: Vec<u32> = Vec.with_capacity(l.edges)
     let edge_marks: Vec<u64> = []
     r.find(fd, "\"edges\":[")?
-    let edges_at = r.offset()
+    // Links that may turn out to be WeakMap entries, once the texts are known: link and text.
+    let maybe: Vec<(u32, u32)> = []
+    let v: u64 = 0
     for i in 0..l.edges {
         if i % STEP == 0 { edge_marks.push(r.offset()) }
         let e = r.edge(fd, l)?
         let k = e.kind
         let t = e.target
         if t % l.node_width != 0 || t / l.node_width >= l.nodes { fail Stopped { why: "the snapshot is damaged: a link points outside it" } }
+        while first[v + 1].to_u64() <= i { v += 1 }
+        if k == l.internal && kind[v] == KIND_ARRAY { maybe.push((i.to_u32(), small(e.label)?)) }
         // Weak links keep nothing alive. Shortcuts only mean something at the root, which is node 0.
         let holds = k != l.weak && (k != l.shortcut || i < first[1].to_u64())
         to.push(if holds { (t / l.node_width).to_u32() } else { NONE })
@@ -307,38 +331,30 @@ pub fn load(fd: std.os.Fd) -> Snapshot needs { std.sys.Fs } fails { std.sys.IoEr
     }
     for n in name { if n.to_u64() >= texts { fail Stopped { why: "the snapshot is damaged: a name is missing" } } }
 
-    let s = Snapshot { kind: kind, name: name, size: size, huge: huge, graph: Graph { first: first, to: to }, layout: l, edge_marks: edge_marks, places_at: places_at, text_marks: text_marks, texts: texts }
-    if !entries.is_empty() { loosen(mut s, entries, edges_at, fd)? }
+    let s = Snapshot { kind: kind, name: name, size: size, huge: huge, detached: detached, graph: Graph { first: first, to: to }, layout: l, edge_marks: edge_marks, places_at: places_at, text_marks: text_marks, texts: texts }
+    // A WeakMap lists each value twice: under its key and under its table. The key is what keeps the
+    // value alive, so the table's link is dropped. Chrome does the same.
+    for (i, label) in maybe { if entries.contains(label) { s.graph.to[i.to_u64()] = NONE } }
     s
 }
 
-/// A WeakMap lists each value twice: under its key and under its table. The key is what keeps the
-/// value alive, so the table's link is dropped. Chrome does the same.
-priv fn loosen(mut s: Snapshot, entries: std.Set<u32>, edges_at: u64, fd: std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError, Stopped } {
-    let l = s.layout.clone()
-    let r = Reader.at(edges_at, CHUNK)
-    let v: u64 = 0
-    for i in 0..l.edges {
-        while s.graph.first[v + 1].to_u64() <= i { v += 1 }
-        let e = r.edge(fd, l)?
-        if e.kind == l.internal && s.kind[v] == KIND_ARRAY && entries.contains(small(e.label)?) { s.graph.to[i] = NONE }
-    }
-}
-
 /// The text with this number, read back from the file.
-pub fn Snapshot.text(s: Snapshot, fd: std.os.Fd, id: u32) -> str needs { std.sys.Fs } fails { std.sys.IoError, Stopped } {
+pub fn Snapshot.text(s: Snapshot, fd: std.os.Fd, id: u32) -> str needs { std.sys.Fs } fails { std.sys.IoError, Stopped } { s.excerpt(fd, id, 300)? }
+
+pub fn Snapshot.excerpt(s: Snapshot, fd: std.os.Fd, id: u32, limit: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError, Stopped } {
     if id.to_u64() >= s.texts { return "?" }
     let r = Reader.at(s.text_marks[id.to_u64() / STEP], PEEK)
     for _ in 0..id.to_u64() % STEP { let _ = r.skip_text(fd)? }
-    r.text(fd, 300)?
+    r.text(fd, limit)?
 }
 
 /// Where in the source code these nodes come from, as `file:line`: a function's own place, and for an
 /// object the place of its class. Nodes without one are left out.
 pub fn Snapshot.places(s: Snapshot, fd: std.os.Fd, wanted: std.Set<u32>) -> std.Map<u32, str> needs { std.sys.Fs } fails { std.sys.IoError, Stopped } {
     let out: std.Map<u32, str> = std.Map.new()
-    if s.layout.place_width < 4 || wanted.is_empty() { return out }
-    let lines: Vec<(u32, u64, u64)> = []
+    let l = s.layout
+    if l.place_width == 0 || l.place_node == NONE.to_u64() || l.place_script == NONE.to_u64() || l.place_line == NONE.to_u64() || wanted.is_empty() { return out }
+    let lines: Vec<(u32, u64, u64, u64)> = []
     // The list only has script numbers. Any function of the script leads to its name.
     let guide: std.Map<u64, u32> = std.Map.new()
     let r = Reader.at(s.places_at, CHUNK)
@@ -349,23 +365,29 @@ pub fn Snapshot.places(s: Snapshot, fd: std.os.Fd, wanted: std.Set<u32>) -> std.
         if c == 93 { break }
         if c < 48 || c > 57 { continue }
         r.pos -= 1
-        let v = small(r.number(fd)? / s.layout.node_width)?
-        // `number` stops at the comma or bracket after it, so the end is still ahead.
-        let script = r.number(fd)?
-        let line = r.number(fd)?
-        for _ in 3..s.layout.place_width { let _ = r.number(fd)? }
+        // `number` stops at the comma or bracket after it, so the end of the list is still ahead.
+        let v: u32 = 0
+        let script: u64 = 0
+        let line: u64 = 0
+        let file: u64 = 0
+        for f in 0..l.place_width {
+            let n = r.number(fd)?
+            if f == l.place_node { v = small(n / l.node_width)? }
+            else if f == l.place_script { script = n }
+            else if f == l.place_line { line = n }
+            else if f == l.place_file { file = n / l.node_width }
+        }
         if v.to_u64() >= s.kind.len() { continue }
         if script != latest && s.kind[v.to_u64()] == KIND_CLOSURE {
             latest = script
             if !guide.contains(script) { guide.insert(script, v) }
         }
-        if wanted.contains(v) { lines.push((v, script, line + 1)) }
+        if wanted.contains(v) { lines.push((v, script, line + 1, file)) }
     }
-    for (v, script, line) in lines {
-        if guide.get_cloned(script) is .Some(f) {
-            let file = s.script_name(fd, f)?
-            if !file.is_empty() { out.insert(v, "$file:$line") }
-        }
+    for (v, script, line, file) in lines {
+        let node = if file > 0 && file < s.kind.len() { file } else if guide.get_cloned(script) is .Some(f) { s.script(fd, f)? } else { 0 }
+        let name = if node == 0 { "" } else { s.file_name(fd, node)? }
+        if !name.is_empty() { out.insert(v, "$name:$line") }
     }
     out
 }
@@ -378,12 +400,38 @@ priv fn Snapshot.follow(s: Snapshot, fd: std.os.Fd, v: u64, label: str) -> u64 n
     0
 }
 
-priv fn Snapshot.script_name(s: Snapshot, fd: std.os.Fd, function: u32) -> str needs { std.sys.Fs } fails { std.sys.IoError, Stopped } {
+/// The script a function was written in, as a node. 0 if there is none.
+priv fn Snapshot.script(s: Snapshot, fd: std.os.Fd, function: u32) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Stopped } {
     let shared = s.follow(fd, function.to_u64(), "shared")?
-    let script = if shared == 0 { 0 } else { s.follow(fd, shared, "script")? }
-    if script == 0 { return "" }
+    if shared == 0 { 0 } else { s.follow(fd, shared, "script")? }
+}
+
+/// The file of a script node, without the decoration some versions of V8 put around it.
+pub fn Snapshot.file_name(s: Snapshot, fd: std.os.Fd, script: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError, Stopped } {
     let name = s.text(fd, s.name[script])?
-    if name.starts_with("file://") { name.replace("file://", "") } else { name }
+    if name.starts_with("system / Script / ") { name = name.replace("system / Script / ", "") }
+    if name.starts_with("system / ") { "" } else if name.starts_with("file://") { unescape(name.replace("file://", "")) } else { name }
+}
+
+/// Turns the `%20` of a file address back into a space.
+pub fn unescape(address: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < address.len() {
+        let c = address.byte(i)
+        if c == 37 && i + 2 < address.len() {
+            let a = hex(address.byte(i + 1))
+            let b = hex(address.byte(i + 2))
+            if a < 16 && b < 16 && a * 16 + b >= 32 { out.push(a * 16 + b); i += 3; continue }
+        }
+        out.push(c)
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn hex(c: u8) -> u8 {
+    if c >= 48 && c <= 57 { c - 48 } else if c >= 65 && c <= 70 { c - 55 } else if c >= 97 && c <= 102 { c - 87 } else { 16 }
 }
 
 /// Link number `i`, read back from the file.
