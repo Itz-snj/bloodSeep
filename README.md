@@ -45,12 +45,16 @@ A big holder is not always a leak. It can be a cache doing its job. If it also g
 
 `seep` streams the file and keeps only compact lists of numbers, so it can handle snapshots larger than the text Node can hold at once (about 512 MB).
 
-| Snapshot | Objects | Time | Memory |
+| Snapshot | | Time | Memory |
 |---|---|---|---|
-| 375 MB, written by Node | 5.7 million | 1.5 s | 0.4 GB |
-| 1.16 GB, written by [`examples/big.py`](examples/big.py) | 22.4 million | 5 s | 1.5 GB |
+| 375 MB, written by Node, 5.7 million objects | seep | 1.3 s | 0.4 GB |
+| | Chrome's engine | 7 s | 1.7 GB |
+| 1.16 GB, written by [`examples/big.py`](examples/big.py), 22.4 million objects | seep | 4.4 s | 1.6 GB |
+| | Chrome's engine | 23 s | 2.3 GB |
 
-Measured on an Apple Silicon Mac with 8 GB of memory. The program is 0.4 MB and needs nothing else installed.
+Measured on an Apple Silicon Mac with 8 GB of memory. "Chrome's engine" is the code behind the Memory panel of Chrome 159, up to the point where it can show its summary, run by [`examples/chrome.mjs`](examples/chrome.mjs). Both found the same number of leaked objects, retaining the same amount of memory. Chrome lets you click through every object. `seep` gives you a short answer in the terminal.
+
+The program is 0.4 MB and needs nothing else installed.
 
 ## Your data stays here
 
@@ -80,7 +84,7 @@ Object A *retains* object B if B would be freed when A is. `seep` works that out
 - Only tested on macOS with snapshots from Node 26. Chrome writes the same format, but its snapshots are untested.
 - It shows the largest holders, up to five. Many small leaks can stay below its 5% limit.
 - The path it prints is one short way to the object. There can be others.
-- It has not been compared side by side with Chrome DevTools or memlab.
+- It has not been compared with memlab.
 
 ## License
 
