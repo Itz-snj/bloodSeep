@@ -1,0 +1,254 @@
+/// Finds the few objects that hold most of the memory, and what they hold.
+namespace seep
+
+/// Objects of one type. Everything that is not a plain object is grouped by V8's kind, as Chrome does.
+pub struct Class {
+    label: str,
+    /// One object or function of this class, or `NONE` when the class is something else, like "(string)".
+    sample: u32,
+    count: u64,
+    bytes: u64,
+}
+
+/// One object that keeps a lot of memory alive.
+@derive(Copy)
+pub struct Holder {
+    /// Its number in the dominator tree.
+    at: u64,
+    bytes: u64,
+    /// For a linked list: how many links of the same type were followed. 0 for anything else.
+    chain: u64,
+}
+
+/// Anything below this share of the memory is not worth a mention.
+priv const SHARE: u64 = 20
+/// How many other objects may sit between two links of a list.
+priv const GAP: u64 = 8
+
+/// Which class a node belongs to: its name for objects, its kind for the rest.
+pub fn class_key(s: Snapshot, v: u64) -> u64 {
+    let k = s.kind[v]
+    if k == KIND_OBJECT || k == KIND_NATIVE { 16 + s.name[v].to_u64() } else { k.to_u64() }
+}
+
+pub fn class_label(s: Snapshot, fd: std.os.Fd, key: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError, Stopped } {
+    if key >= 16 {
+        let t = s.text(fd, (key - 16).to_u32())?
+        return if t.is_empty() { "(unnamed)" } else { t }
+    }
+    let kinds = ["(system)", "(array)", "(string)", "", "(compiled code)", "(function)", "(regexp)", "(number)", "", "(synthetic)", "(string)", "(string)", "(symbol)", "(bigint)", "(object shape)"]
+    kinds[key].clone()
+}
+
+/// Counts and bytes per class. Few names are class names, so classes get small numbers of their own.
+pub struct Tally { slot: Vec<u32>, all: Vec<Entry> }
+@derive(Copy)
+priv struct Entry { key: u64, sample: u32, count: u64, bytes: u64 }
+
+pub fn Tally.new(s: Snapshot) -> Tally { Tally { slot: Vec.filled(s.texts + 16, NONE), all: [] } }
+
+pub fn Tally.add(mut t: Tally, key: u64, v: u64, bytes: u64) {
+    if t.slot[key] == NONE {
+        t.slot[key] = t.all.len().to_u32()
+        t.all.push(Entry { key: key, sample: v.to_u32(), count: 0, bytes: 0 })
+    }
+    let i = t.slot[key].to_u64()
+    t.all[i].count += 1
+    t.all[i].bytes += bytes
+}
+
+/// The classes with the most bytes, largest first.
+pub fn Tally.top(t: Tally, s: Snapshot, fd: std.os.Fd, most: u64) -> Vec<Class> needs { std.sys.Fs } fails { std.sys.IoError, Stopped } {
+    let sorted = t.all.clone()
+    sorted.sort_by({ a, b => b.bytes.cmp(a.bytes) })
+    let out: Vec<Class> = []
+    let seen: std.Map<str, u64> = std.Map.new()
+    for e in sorted {
+        let label = class_label(s, fd, e.key)?
+        // V8 has three kinds of string. The reader does not care.
+        if seen.get_cloned(label) is .Some(i) { out[i].count += e.count; out[i].bytes += e.bytes; continue }
+        if out.len() == most { break }
+        seen.insert(label.clone(), out.len())
+        let sample = if e.key >= 16 || e.key == KIND_CLOSURE.to_u64() { e.sample } else { NONE }
+        out.push(Class { label: label, sample: sample, count: e.count, bytes: e.bytes })
+    }
+    out.sort_by({ a, b => b.bytes.cmp(a.bytes) })
+    out
+}
+
+/// Walks down from the root through everything that retains at least a twentieth of the memory, and
+/// stops where the memory spreads out: an array of a million sessions, or the head of a long list.
+pub fn holders(s: Snapshot, t: Tree, kept: Vec<u64>) -> Vec<Holder> {
+    let limit = kept[0] / SHARE + 1
+    let big: Vec<u64> = []
+    // For each big number: bytes in its big children, and the list it seems to be part of.
+    let inside: std.Map<u64, u64> = std.Map.new()
+    let place: std.Map<u64, u64> = std.Map.new()
+    let head: Vec<u64> = []
+    let links: Vec<u64> = []
+    let gap: Vec<u64> = []
+    for i in 0..kept.len() {
+        if kept[i] < limit { continue }
+        place.insert(i, big.len())
+        big.push(i)
+        head.push(i)
+        links.push(1)
+        gap.push(0)
+        if i == 0 { continue }
+        let up = t.idom[i].to_u64()
+        inside.insert(up, (inside.get_cloned(up) ?? 0) + kept[i])
+        // Follow the list: the same type as its head, with a few other objects in between.
+        let here = big.len() - 1
+        let p = place.get_cloned(up) ?? 0
+        let h = head[p]
+        let v = t.node[i].to_u64()
+        let w = t.node[h].to_u64()
+        if s.kind[v] == KIND_OBJECT && s.kind[w] == KIND_OBJECT && s.name[v] == s.name[w] {
+            head[here] = h
+            links[here] = links[p] + 1
+        } else if gap[p] < GAP && s.kind[w] == KIND_OBJECT {
+            head[here] = h
+            links[here] = links[p]
+            gap[here] = gap[p] + 1
+        }
+    }
+    let found: Vec<Holder> = []
+    let lists: std.Map<u64, u64> = std.Map.new()
+    for j in 0..big.len() {
+        if links[j] >= 50 && links[j] > (lists.get_cloned(head[j]) ?? 0) { lists.insert(head[j], links[j]) }
+    }
+    for j in 0..big.len() {
+        let i = big[j]
+        if lists.get_cloned(i) is .Some(n) { found.push(Holder { at: i, bytes: kept[i], chain: n }); continue }
+        if lists.contains(head[j]) { continue }
+        if s.kind[t.node[i].to_u64()] == KIND_SYNTHETIC { continue }
+        if kept[i] - (inside.get_cloned(i) ?? 0) >= limit { found.push(Holder { at: i, bytes: kept[i], chain: 0 }) }
+    }
+    // An array object and the storage behind it are one thing to a person.
+    let out: Vec<Holder> = []
+    for h in found {
+        let up = t.idom[h.at].to_u64()
+        let storage = h.chain == 0 && s.kind[t.node[h.at].to_u64()] == KIND_ARRAY && found.any({ o => o.at == up })
+        if !storage { out.push(if h.chain > 0 { list_head(s, t, kept, h) } else { h }) }
+    }
+    out.sort_by({ a, b => b.bytes.cmp(a.bytes) })
+    out
+}
+
+/// Moves up to the very first link of a list.
+priv fn list_head(s: Snapshot, t: Tree, kept: Vec<u64>, h: Holder) -> Holder {
+    let best = Holder { at: h.at, bytes: h.bytes, chain: h.chain }
+    let name = s.name[t.node[h.at].to_u64()]
+    let i = h.at
+    let far: u64 = 0
+    while i > 0 && far <= GAP {
+        i = t.idom[i].to_u64()
+        far += 1
+        let v = t.node[i].to_u64()
+        if s.kind[v] == KIND_OBJECT && s.name[v] == name { best = Holder { at: i, bytes: kept[i], chain: best.chain + 1 }; far = 0 }
+    }
+    best
+}
+
+/// What a holder holds: its direct belongings by type, with everything they retain in turn.
+/// For a list, every object in it, by type.
+pub fn contents(s: Snapshot, fd: std.os.Fd, t: Tree, kept: Vec<u64>, h: Holder) -> Vec<Class> needs { std.sys.Fs } fails { std.sys.IoError, Stopped } {
+    let tally = Tally.new(s)
+    if h.chain == 0 {
+        for i in h.at + 1..kept.len() {
+            if t.idom[i].to_u64() == h.at { tally.add(class_key(s, t.node[i].to_u64()), t.node[i].to_u64(), kept[i]) }
+        }
+    } else {
+        let within = Vec.filled(kept.len(), false)
+        within[h.at] = true
+        for i in h.at..kept.len() {
+            if i > h.at && !within[t.idom[i].to_u64()] { continue }
+            within[i] = true
+            let v = t.node[i].to_u64()
+            tally.add(class_key(s, v), v, s.bytes(v))
+        }
+    }
+    let out: Vec<Class> = []
+    // A few stray bytes next to a million sessions explain nothing.
+    for c in tally.top(s, fd, 3)? { if c.bytes >= h.bytes / 10 { out.push(c.clone()) } }
+    out
+}
+
+/// For every node, the node before it on a short path from the root. Paths that start at a global
+/// variable come first, because those are the ones a person can find in their code.
+pub fn paths(g: Graph, globals: Vec<u32>) -> Vec<u32> {
+    let before = Vec.filled(g.first.len() - 1, NONE)
+    before[0] = 0
+    let queue: Vec<u32> = []
+    for v in globals { if before[v.to_u64()] == NONE { before[v.to_u64()] = 0; queue.push(v) } }
+    let at: u64 = 0
+    let rest = false
+    loop {
+        if at == queue.len() {
+            if rest { break }
+            rest = true
+            queue.push(0)
+        }
+        let v = queue[at]
+        at += 1
+        for e in g.first[v.to_u64()].to_u64()..g.first[v.to_u64() + 1].to_u64() {
+            let w = g.to[e]
+            if w == NONE || before[w.to_u64()] != NONE { continue }
+            before[w.to_u64()] = v
+            queue.push(w)
+        }
+    }
+    before
+}
+
+/// One step on the way to an object. `function` is the node of a function whose place is worth showing.
+pub struct Step { text: str, function: u32 }
+
+/// The way from a global variable or root to node `v`, written the way you would write it in code.
+pub fn way(s: Snapshot, fd: std.os.Fd, before: Vec<u32>, v: u32) -> Vec<Step> needs { std.sys.Fs } fails { std.sys.IoError, Stopped } {
+    let nodes: Vec<u32> = [v]
+    let u = v
+    while u != 0 { u = before[u.to_u64()]; nodes.push(u) }
+    nodes.reverse()
+    let out: Vec<Step> = []
+    // A path can be a million links long. Only its two ends say anything.
+    for i in 1..nodes.len() {
+        if i > 60 && i + 60 < nodes.len() {
+            if i == 61 { out.push(Step { text: " ... ", function: NONE }) }
+            continue
+        }
+        let a = nodes[i - 1].to_u64()
+        let b = nodes[i]
+        let which = s.graph.first[a].to_u64()
+        while s.graph.to[which] != b { which += 1 }
+        let part = step(s, fd, a, b.to_u64(), s.edge(fd, which)?)?
+        // Node's own functions lead to `process`. Everybody knows what that is.
+        if part.text == " -> variable process" { out = [Step { text: "process", function: NONE }] }
+        else if !part.text.is_empty() { out.push(part) }
+    }
+    if out.len() <= 14 { return out }
+    let short: Vec<Step> = []
+    for i in 0..out.len() {
+        if i < 6 || i + 6 >= out.len() { short.push(out[i].clone()) }
+        else if i == 6 { short.push(Step { text: " ... ", function: NONE }) }
+    }
+    short
+}
+
+priv fn step(s: Snapshot, fd: std.os.Fd, a: u64, b: u64, e: Edge) -> Step needs { std.sys.Fs } fails { std.sys.IoError, Stopped } {
+    let l = s.layout
+    let none = Step { text: "", function: NONE }
+    if e.kind == l.shortcut { return Step { text: "globalThis", function: NONE } }
+    if s.kind[a] == KIND_SYNTHETIC {
+        return if s.kind[b] == KIND_SYNTHETIC { Step { text: "${s.text(fd, s.name[b])?} ", function: NONE } } else { none }
+    }
+    if e.kind == l.element { return Step { text: "[${e.label}]", function: NONE } }
+    if e.kind == l.hidden { return none }
+    let label = s.text(fd, small(e.label)?)?
+    if e.kind == l.internal {
+        if label != "context" || s.kind[a] != KIND_CLOSURE { return none }
+        let name = s.text(fd, s.name[a])?
+        return Step { text: " -> function ${if name.is_empty() { "(anonymous)" } else { "$name()" }}", function: a.to_u32() }
+    }
+    Step { text: if e.kind == l.context { " -> variable $label" } else { ".$label" }, function: NONE }
+}

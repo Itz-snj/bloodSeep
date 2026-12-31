@@ -1,0 +1,106 @@
+namespace seep
+
+/// Builds a graph from lists of targets.
+priv fn graph(out: Vec<Vec<u32>>) -> Graph {
+    let g = Graph { first: [0], to: [] }
+    for targets in out {
+        for t in targets { g.to.push(t) }
+        g.first.push(g.to.len().to_u32())
+    }
+    g
+}
+
+/// Which nodes the root reaches when `without` is taken away.
+priv fn reach(g: Graph, without: u32) -> Vec<bool> {
+    let seen = Vec.filled(g.first.len() - 1, false)
+    if without == 0 { return seen }
+    seen[0] = true
+    let todo: Vec<u32> = [0]
+    while !todo.is_empty() {
+        let v = todo.pop() ?? 0
+        for e in g.first[v.to_u64()].to_u64()..g.first[v.to_u64() + 1].to_u64() {
+            let w = g.to[e]
+            if w == NONE || w == without || seen[w.to_u64()] { continue }
+            seen[w.to_u64()] = true
+            todo.push(w)
+        }
+    }
+    seen
+}
+
+/// Checks the retained size of every node against its definition: take the node away, and add up
+/// what the root no longer reaches.
+priv fn check(g: Graph) {
+    let t = dominators(g)
+    let own: Vec<u64> = []
+    for v in t.node { own.push(v.to_u64() * 7 + 1) }
+    let got = retained(t, move own)
+    let alive = reach(g, NONE)
+    for v in 0..g.first.len() - 1 {
+        assert alive[v] == (t.number[v] != NONE)
+        if !alive[v] { continue }
+        let left = reach(g, v.to_u32())
+        let want: u64 = 0
+        for w in 0..left.len() { if alive[w] && !left[w] { want += w * 7 + 1 } }
+        assert got[t.number[v].to_u64()] == want
+    }
+}
+
+test "a shared object belongs to neither of its holders" {
+    let g = graph([[1, 2], [3], [3, 4], [], []])
+    let t = dominators(g)
+    let got = retained(t, [1, 10, 100, 1000, 10000])
+    assert got[t.number[0].to_u64()] == 11111
+    check(g)
+}
+
+test "cycles, self links and things nothing holds" {
+    check(graph([[1], [2, 1], [3, 0], [1, 3], [5], [4]]))
+    check(graph([[1, NONE], [NONE], [1]]))
+    check(graph([[]]))
+}
+
+test "retained sizes match the definition on 3000 random graphs" {
+    let seed: u64 = 12345
+    for round in 0..3000 {
+        let n = 2 + round % 14
+        let out: Vec<Vec<u32>> = []
+        for _ in 0..n {
+            let targets: Vec<u32> = []
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            for _ in 0..(seed / 65536) % 4 {
+                seed = (seed * 1103515245 + 12345) % 2147483648
+                targets.push(((seed / 65536) % n).to_u32())
+            }
+            out.push(targets)
+        }
+        check(graph(out))
+    }
+}
+
+test "a doubly linked list of 200000 is not slow or too deep" {
+    let n: u32 = 200000
+    let g = Graph { first: [0], to: [1] }
+    g.first.push(1)
+    for i in 1..n {
+        if i > 1 { g.to.push(i - 1) }
+        if i + 1 < n { g.to.push(i + 1) }
+        g.first.push(g.to.len().to_u32())
+    }
+    let t = dominators(g)
+    let got = retained(t, Vec.filled(200000, 1u64))
+    assert got[0] == 200000
+    assert got[1] == 199999
+    assert got[199999] == 1
+}
+
+test "numbers are easy to read" {
+    assert commas(0) == "0"
+    assert commas(999) == "999"
+    assert commas(1000) == "1,000"
+    assert commas(1234567) == "1,234,567"
+    assert human(999) == "999 B"
+    assert human(1500) == "1.5 kB"
+    assert human(191980218) == "192 MB"
+    assert human(5_000_000_000) == "5.0 GB"
+}

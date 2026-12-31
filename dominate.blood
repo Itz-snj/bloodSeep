@@ -1,0 +1,128 @@
+/// Who keeps whom alive.
+///
+/// Object A dominates B when every path from the root to B goes through A. Free A and B goes too,
+/// so the memory A retains is its own size plus everything it dominates.
+namespace seep
+
+pub const NONE: u32 = 0xffff_ffff
+
+/// A graph in compressed form: node `v` points at `to[first[v]..first[v + 1]]`.
+/// Edges that do not keep their target alive hold `NONE`.
+pub struct Graph { first: Vec<u32>, to: Vec<u32> }
+
+/// Dominators of every node the root reaches, numbered in the order a depth-first walk met them.
+pub struct Tree {
+    /// Number to node. The root is number 0.
+    node: Vec<u32>,
+    /// Node to number, or `NONE` when nothing keeps the node alive.
+    number: Vec<u32>,
+    /// Number to the number of its immediate dominator. Always smaller, except for the root.
+    idom: Vec<u32>,
+}
+
+/// Finds immediate dominators with the semi-NCA algorithm. It never goes over the graph
+/// repeatedly, so long linked lists and cycles cost no more than anything else.
+pub fn dominators(g: Graph) -> Tree {
+    let n = g.first.len() - 1
+    let number = Vec.filled(n, NONE)
+    let node: Vec<u32> = Vec.with_capacity(n)
+    let parent: Vec<u32> = Vec.with_capacity(n)
+
+    // The walk keeps its own stack in `parent`, because a list can be millions of objects deep.
+    let next = g.first.clone()
+    number[0] = 0
+    node.push(0)
+    parent.push(0)
+    let at: u32 = 0
+    loop {
+        let v = node[at.to_u64()].to_u64()
+        let e = next[v].to_u64()
+        if e == g.first[v + 1].to_u64() {
+            if at == 0 { break }
+            at = parent[at.to_u64()]
+            continue
+        }
+        next[v] = (e + 1).to_u32()
+        let w = g.to[e]
+        if w == NONE || number[w.to_u64()] != NONE { continue }
+        let fresh = node.len().to_u32()
+        number[w.to_u64()] = fresh
+        node.push(w)
+        parent.push(at)
+        at = fresh
+    }
+    let m = node.len()
+
+    // Edges turned around, between numbers: `from[begin[i]..begin[i + 1]]` point at `i`.
+    let begin = Vec.filled(m + 1, 0u32)
+    for i in 0..m {
+        let v = node[i].to_u64()
+        for e in g.first[v].to_u64()..g.first[v + 1].to_u64() {
+            if g.to[e] != NONE { begin[number[g.to[e].to_u64()].to_u64()] += 1 }
+        }
+    }
+    let sum: u32 = 0
+    for i in 0..m + 1 { sum += begin[i]; begin[i] = sum }
+    let from = Vec.filled(sum.to_u64(), 0u32)
+    for i in 0..m {
+        let v = node[i].to_u64()
+        for e in g.first[v].to_u64()..g.first[v + 1].to_u64() {
+            if g.to[e] == NONE { continue }
+            let t = number[g.to[e].to_u64()].to_u64()
+            begin[t] -= 1
+            from[begin[t].to_u64()] = i.to_u32()
+        }
+    }
+
+    let idom = parent.clone()
+    let semi: Vec<u32> = Vec.with_capacity(m)
+    for i in 0..m { semi.push(i.to_u32()) }
+    let label = semi.clone()
+    let trail: Vec<u32> = []
+    let i = m
+    while i > 1 {
+        i -= 1
+        let best = idom[i]
+        for k in begin[i].to_u64()..begin[i + 1].to_u64() {
+            let s = semi[lowest(from[k], i.to_u32() + 1, mut parent, mut label, semi, mut trail).to_u64()]
+            if s < best { best = s }
+        }
+        semi[i] = best
+    }
+    for j in 1..m {
+        let d = idom[j]
+        while d > semi[j] { d = idom[d.to_u64()] }
+        idom[j] = d
+    }
+    Tree { node: node, number: number, idom: idom }
+}
+
+/// The node with the lowest semidominator between `v` and the already processed part of the tree,
+/// shortening the path for next time.
+priv fn lowest(v: u32, linked: u32, mut up: Vec<u32>, mut label: Vec<u32>, semi: Vec<u32>, mut trail: Vec<u32>) -> u32 {
+    let x = v
+    if up[x.to_u64()] < linked { return label[x.to_u64()] }
+    while up[x.to_u64()] >= linked {
+        trail.push(x)
+        x = up[x.to_u64()]
+    }
+    let above = x
+    while !trail.is_empty() {
+        let y = trail.pop() ?? x
+        let j = y.to_u64()
+        up[j] = up[above.to_u64()]
+        if semi[label[above.to_u64()].to_u64()] < semi[label[j].to_u64()] { label[j] = label[above.to_u64()] }
+        above = y
+    }
+    label[v.to_u64()]
+}
+
+/// Memory each number retains, given the memory of each number itself.
+pub fn retained(t: Tree, move own: Vec<u64>) -> Vec<u64> {
+    let i = own.len()
+    while i > 1 {
+        i -= 1
+        own[t.idom[i].to_u64()] += own[i]
+    }
+    own
+}

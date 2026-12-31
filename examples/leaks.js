@@ -1,0 +1,28 @@
+// Common ways to leak memory. Usage: node leaks.js KIND OUTPUT.heapsnapshot [COUNT]
+const v8 = require('v8'), EventEmitter = require('events');
+const [, , how, out, count = '60000'] = process.argv, N = Number(count);
+class Order { constructor(i) { this.id = i; this.note = 'order number ' + i; } }
+class Key { constructor(i) { this.id = i; } }
+const held = [];
+
+const leaks = {
+  // A cache that never forgets.
+  map() { const orderCache = new Map(); globalThis.shop = { orderCache }; for (let i = 0; i < N; i++) orderCache.set('k' + i, new Order(i)); },
+  // A listener that keeps a variable alive.
+  closure() { const seen = []; process.on('SIGWINCH', function onResize() { return seen.length; }); for (let i = 0; i < N; i++) seen.push(new Order(i)); },
+  // A queue nobody empties.
+  list() { let head = null; for (let i = 0; i < N; i++) { const o = new Order(i); o.next = head; head = o; } globalThis.queue = head; },
+  // Listeners that are added and never removed.
+  emitter() {
+    const bus = new EventEmitter(); bus.setMaxListeners(0); globalThis.bus = bus;
+    for (let i = 0; i < N; i++) { const o = new Order(i);
+      bus.on('tick', () => o.id); }
+  },
+  // A variable at the top of a file.
+  module() { for (let i = 0; i < N; i++) held.push(new Order(i)); setInterval(() => held.length, 1e6).unref(); },
+  // WeakMap values, alive because their keys are.
+  weakmap() { const w = new WeakMap(); globalThis.liveKeys = []; for (let i = 0; i < N; i++) { const k = new Key(i); liveKeys.push(k); w.set(k, new Order(i)); } globalThis.w = w; },
+  none() {},
+};
+leaks[how]();
+v8.writeHeapSnapshot(out);

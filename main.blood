@@ -1,0 +1,152 @@
+/// The command line.
+namespace seep
+
+const USAGE: str = "seep: find out what is filling your Node.js or Chrome memory
+
+  seep app.heapsnapshot                    what holds the most memory
+  seep before.heapsnapshot after.heapsnapshot   what grew in between
+
+To make a snapshot, start your app with:
+
+  node --heapsnapshot-signal=SIGUSR2 app.js
+  kill -USR2 <its process id>
+
+seep only reads the file. It cannot change it, and it has no network access.
+"
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
+
+/// 1234567 as `1,234,567`.
+pub fn commas(n: u64) -> str {
+    let raw = "$n"
+    let out = ""
+    for i in 0..raw.len() {
+        if i > 0 && (raw.len() - i) % 3 == 0 { out = "$out," }
+        out = "$out${std.text.from_utf8_lossy([raw.byte(i)])}"
+    }
+    out
+}
+
+/// Bytes the way Chrome shows them, where 1 MB is a million bytes.
+pub fn human(n: u64) -> str {
+    if n < 1000 { return "$n B" }
+    let units = ["kB", "MB", "GB", "TB"]
+    let u: u64 = 0
+    let scale: u64 = 1000
+    while u < 3 && n / scale >= 1000 { scale *= 1000; u += 1 }
+    let tenths = (n * 10 + scale / 2) / scale
+    if tenths >= 1000 { "${(tenths + 5) / 10} ${units[u]}" } else { "${tenths / 10}.${tenths % 10} ${units[u]}" }
+}
+
+priv fn pad(text: str, width: u64) -> str {
+    let out = text.clone()
+    while out.len() < width { out = " $out" }
+    out
+}
+
+/// A path as seen from the current folder.
+priv fn near(path: str) -> str needs { std.sys.Env } {
+    let here = "${std.sys.Env.var("PWD") ?? "?"}/"
+    if path.starts_with(here) { path.replace(here, "") } else { path.clone() }
+}
+
+priv fn open(path: str) -> std.os.Fd needs { std.sys.Fs } fails { Stopped } {
+    std.sys.Fs.open(path, std.sys.OpenHow.Read) ?? fail Stopped { why: "cannot open $path" }
+}
+
+/// Counts and bytes of every class in a snapshot, by name.
+priv fn census(path: str) -> std.Map<str, Class> needs { std.sys.Fs } fails { std.sys.IoError, Stopped } {
+    let fd = open(path)?
+    defer { std.sys.Fs.close(move fd) ?? () }
+    let s = load(fd)?
+    let tally = Tally.new(s)
+    for v in 0..s.kind.len() { tally.add(class_key(s, v), v, s.bytes(v)) }
+    let out: std.Map<str, Class> = std.Map.new()
+    for c in tally.top(s, fd, NONE.to_u64())? { out.insert(c.label.clone(), c.clone()) }
+    out
+}
+
+/// Compares the two snapshots class by class, biggest growth first.
+priv fn say_growth(old: std.Map<str, Class>, now: Vec<Class>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let grown: Vec<Class> = []
+    for c in now {
+        let was = old.get_cloned(c.label) ?? Class { label: "", sample: NONE, count: 0, bytes: 0 }
+        if c.count > was.count && c.bytes > was.bytes { grown.push(Class { label: c.label.clone(), sample: NONE, count: c.count - was.count, bytes: c.bytes - was.bytes }) }
+    }
+    grown.sort_by({ a, b => b.bytes.cmp(a.bytes) })
+    say("WHAT GREW\n")?
+    if grown.is_empty() { say("  Nothing.")? }
+    for i in 0..std.num.min<u64>(grown.len(), 8) { say("  ${pad("+${human(grown[i].bytes)}", 10)}  ${pad("+${commas(grown[i].count)}", 12)} x ${grown[i].label}")? }
+    say("")?
+}
+
+priv fn run(before: Option<str>, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Stopped } {
+    let old: std.Map<str, Class> = match before { .Some(p) => census(p)?, .None => std.Map.new() }
+    let fd = open(path)?
+    defer { std.sys.Fs.close(move fd) ?? () }
+    let s = load(fd)?
+    let t = dominators(s.graph)
+    let own: Vec<u64> = Vec.with_capacity(t.node.len())
+    for v in t.node { own.push(s.bytes(v.to_u64())) }
+    let kept = retained(t, move own)
+    say("$path\n${human(kept[0])} in ${commas(t.node.len())} objects\n")?
+
+    let tally = Tally.new(s)
+    for v in 0..s.kind.len() { tally.add(class_key(s, v), v, s.bytes(v)) }
+    if !old.is_empty() { say_growth(old, tally.top(s, fd, NONE.to_u64())?)? }
+
+    let found = holders(s, t, kept)
+    if found.is_empty() { say("No single object holds more than 5% of the memory. It is spread out:\n")? }
+    else {
+        say("WHAT HOLDS THE MEMORY\n")?
+        let globals: Vec<u32> = []
+        for e in s.graph.first[0].to_u64()..s.graph.first[1].to_u64() {
+            if s.graph.to[e] != NONE && s.edge(fd, e)?.kind == s.layout.shortcut { globals.push(s.graph.to[e]) }
+        }
+        let road = paths(s.graph, globals)
+        found.truncate(5)
+        let ways: Vec<Vec<Step>> = []
+        let insides: Vec<Vec<Class>> = []
+        let wanted: std.Set<u32> = std.Set.new()
+        for h in found {
+            ways.push(way(s, fd, road, t.node[h.at])?)
+            insides.push(contents(s, fd, t, kept, h)?)
+        }
+        for w in ways { for x in w { if x.function != NONE { wanted.insert(x.function) } } }
+        for c in insides { for x in c { if x.sample != NONE { wanted.insert(x.sample) } } }
+        let places = s.places(fd, wanted)?
+        for i in 0..found.len() {
+            let h = found[i]
+            let line = ""
+            for x in ways[i] {
+                line = "$line${x.text}"
+                if places.get_cloned(x.function) is .Some(p) { if !p.starts_with("node:") { line = "$line at ${near(p)}" } }
+            }
+            say("  ${pad("${h.bytes * 100 / kept[0]}%", 4)}  ${human(h.bytes)}  $line")?
+            if h.chain > 0 { say("        a linked list, more than ${commas(h.chain)} long")? }
+            for c in insides[i] {
+                let from = match places.get_cloned(c.sample) { .Some(p) => if c.label == "(function)" { "  (one of them at ${near(p)})" } else { "  (class at ${near(p)})" }, .None => "" }
+                say("        ${commas(c.count)} x ${c.label}, ${human(c.bytes)}$from")?
+            }
+            say("")?
+        }
+    }
+    say("WHAT IT IS MADE OF\n")?
+    for c in tally.top(s, fd, 8)? { say("  ${pad(human(c.bytes), 9)}  ${pad(commas(c.count), 11)} x ${c.label}")? }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let args = std.os.args()
+        if args.is_empty() || args.len() > 2 || args[0].starts_with("-") {
+            std.sys.Stdio.write_out(USAGE)?
+            return if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") { 0 } else { 2 }
+        }
+        let before: Option<str> = if args.len() == 2 { .Some(args[0].clone()) } else { .None }
+        run(before, args[args.len() - 1].clone())?
+        0
+    } catch {
+        Stopped { why } => { std.sys.Stdio.eprintln("seep: $why"); 2 },
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("seep: ${std.sys.IoError { kind, path }}"); 2 },
+    }
+}
